@@ -134,6 +134,41 @@ BASE_IMAGE=/srv/images/ubuntu-base-v1.qcow2 VM_NAME=dns-vm OVERLAY_SIZE=20G \
 - Pro VM: Overlay (meist MB-Bereich) + Daten-Disk-Inhalte via restic + Ansible-Config-Export.
 - Für Overlay-basierte Tier-1-VMs ist `DUMP_IMAGES=yes` i. d. R. unnötig - Overlay + Config reichen zum Rebuild.
 
+## Monitoring (Prometheus/Grafana)
+
+Der Stack schreibt Status-Metriken in den **textfile collector** von node_exporter; Prometheus/Grafana übernimmt das Alerting.
+
+### Backup-Frische (Szenario "Backup läuft still fehl")
+
+`systemd/homelab-backup.service` schreibt nach jedem erfolgreichen Lauf via `ExecStartPost`:
+
+```
+backup_last_success_timestamp_seconds <unix-epoch>
+```
+
+Alert: `time() - backup_last_success_timestamp_seconds > 86400` → Backup älter als 24 h (siehe `monitoring/prometheus-alerts.yml`).
+
+### qcow2/Overlay-Grössen
+
+`monitoring/qcow2-metrics.sh` (Cron auf dem KVM-Host, alle 15 min) schreibt `qcow2_image_size_bytes{image,kind}` für Basis-Images und Overlays (`qemu-img info`). Damit siehst du in Grafana, welche VM ihr Overlay aufbläht (`virt-sparsify`-Kandidat).
+
+### Einrichtung
+
+```bash
+# node_exporter mit textfile collector:
+#   --collector.textfile.directory=/var/lib/node_exporter/textfile
+sudo mkdir -p /var/lib/node_exporter/textfile
+
+# Overlay-Metriken per Cron (KVM-Host):
+# /etc/cron.d/qcow2-metrics
+# */15 * * * * root /srv/homelab/backup/monitoring/qcow2-metrics.sh >> /var/log/qcow2-metrics.log 2>&1
+
+# Alert-Regeln in Prometheus einbinden:
+#   rule_files: ["/etc/prometheus/rules/homelab-backup.yml"]
+```
+
+Host-Pool-Platz (`/srv`) überwacht der normale node_exporter (`node_filesystem_avail_bytes`), inkl. `predict_linear`-Regel für "Platte in X Tagen voll".
+
 ## Restore
 
 ```bash

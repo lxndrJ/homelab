@@ -120,6 +120,32 @@ Tier-1/Tier-2-VMs können statt eigener Voll-Disks ein **Overlay (Copy-on-Write)
    └── overlays/docker-vm.qcow2       (OS-Overlay; Daten auf separater Disk ohne Backing-File!)
 ```
 
+### Basis-Image: Ubuntu Cloud Image (empfohlener Standard)
+
+Als Golden Image wird ein **Ubuntu Cloud Image** empfohlen (nocloud-Variante): klein (~600 MB), native qcow2, cloud-init vorbereitet, ohne SSH-Host-Keys/machine-id - dadurch entfällt `virt-sysprep` komplett und die VM-Boot-Config kommt per cloud-init.
+
+```bash
+# 1. Basis-Image laden (nocloud-Variante, ideal für KVM ohne Cloud-Context)
+wget https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img \
+  -O /srv/images/ubuntu-base-cloud-v1.qcow2
+
+# 2. Auf sinnvolle Grösse resizen (Cloud Image kommt mit ~2-3 GB)
+qemu-img resize /srv/images/ubuntu-base-cloud-v1.qcow2 10G
+
+# 3. Optional anpassen (z.B. qemu-guest-agent + Standard-Pakete):
+virt-customize -a /srv/images/ubuntu-base-cloud-v1.qcow2 \
+  --install qemu-guest-agent --run-command 'apt update && apt upgrade -y'
+
+# 4. Danach wie gehabt:
+BASE_IMAGE=/srv/images/ubuntu-base-cloud-v1.qcow2 VM_NAME=dns-vm \
+  /srv/homelab/backup/scripts/create-vm-from-base.sh
+```
+
+**Hinweise:**
+- **Kein Login ohne cloud-init:** Das Cloud Image hat keinen User/Passwort. Bootstrap per NoCloud-Seed-Disk (`user-data`: User + SSH-Key) oder via `virt-customize --root-password`. SSH-Keys werden ohnehin durch den Ansible-Export abgedeckt.
+- **Updates:** Neue Basis-Version = aktuelles Image neu laden + `virt-customize`, als `ubuntu-base-cloud-v2` ablegen, alte Version behalten, Overlays via `qemu-img rebase` umstellen.
+- **Dateisystem-Wachstum:** Cloud Images wachsen beim ersten Boot via `growpart` auf die Disk-Grösse (`qemu-img resize`).
+
 ### Neue VM vom Basis-Image
 
 ```bash

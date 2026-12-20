@@ -1,6 +1,6 @@
 # Backup-Stack (restic → Google Drive, clientseitig verschlüsselt)
 
-Sichert **Immich**, **Nextcloud** (Daten + Config + Datenbank), **VM-Dumps** (KVM/libvirt) und **VM-Config-Exporte** (Ansible, siehe `ansible/`) verschlüsselt nach **Google Drive**.
+Sichert **Immich**, **Paperless**, **n8n**, **Traefik**, **Nextcloud** (via AIO-Borg-Repo), **VM-Dumps** (KVM/libvirt) und **VM-Config-Exporte** (Ansible, siehe `ansible/`) verschlüsselt nach **Google Drive**; wöchentlich `restic copy` auf eine HDD.
 
 ## Architektur
 
@@ -82,6 +82,16 @@ Cron-Alternative: `0 3 * * * cd /srv/homelab/backup && docker compose run --rm b
 ### VM-Config-Export (Ansible)
 
 Der Ordner `ansible/` enthält ein Playbook, das **vor dem Backup-Lauf** (systemd: 02:30 Uhr) per SSH die Konfiguration aller VMs einsammelt und nach `/srv/vm-backups/ansible/<vm>` exportiert. Der Backup-Container nimmt das Verzeichnis als `/data/vm-config` mit auf und sichert es mit Tags `vm-config:<name>`. Siehe `ansible/README.md`.
+
+### Nextcloud AIO: Backup via AIO-Borg
+
+Nextcloud AIO sichert sich selbst über seinen **eingebauten Borg-Backup** (app-konsistent: Maintenance-Modus + DB-Dump + Config + Daten in einem Repo, auf einer eigenen HDD). Der restic-Stack nimmt das fertige Borg-Repo nur noch als Quelle mit und bringt es offsite nach Google Drive:
+
+- In der AIO-Weboberfläche (Port 8080) ist der Borg-Backup bereits eingerichtet; **Backup-Uhrzeit vor 03:00** wählen (z.B. 02:00), damit restic das fertige Repo mitnimmt.
+- `.env`: `AIO_BORG_DIR` auf den Pfad des Borg-Backup-Verzeichnisses setzen (Mount in der nextcloud-VM), z.B. `/mnt/aio-backup/nextcloud-aio-borg`. Quelle wird mit Tag `aio-borg` gesichert.
+- **Kein** NC-DB-Dump und kein NEXTCLOUD_DATA-Mount mehr nötig - das Borg-Repo enthält alles. Restore läuft über den offiziellen AIO-Weg (Borg-Restore im Mastercontainer).
+- Die HDD-Zweitkopie überspringt den Tag `aio-borg` (liegt schon auf einer HDD) - siehe `COPY_TAGS` in `.env`.
+- Datenbanken: nur **Immich** (`immich_postgres`, postgres) und **Paperless** (`paperless-db-1`, postgres) werden per `docker exec` gedumpt. Redis/Valkey- und Model-Cache-Volumes werden nicht gesichert (regenerierbar).
 
 ### VMs (KVM/libvirt)
 

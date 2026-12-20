@@ -17,26 +17,32 @@ services:
       IMMICH_DB_TYPE: "${IMMICH_DB_TYPE:-postgres}"
       IMMICH_DB_USER: "${IMMICH_DB_USER:-postgres}"
       IMMICH_DB_PASSWORD: "${IMMICH_DB_PASSWORD:-}"
-      NEXTCLOUD_DB_CONTAINER: "${NEXTCLOUD_DB_CONTAINER:-}"
-      NEXTCLOUD_DB_TYPE: "${NEXTCLOUD_DB_TYPE:-mariadb}"
-      NEXTCLOUD_DB_USER: "${NEXTCLOUD_DB_USER:-nextcloud}"
-      NEXTCLOUD_DB_PASSWORD: "${NEXTCLOUD_DB_PASSWORD:-}"
+      PAPERLESS_DB_CONTAINER: "${PAPERLESS_DB_CONTAINER:-}"
+      PAPERLESS_DB_TYPE: "${PAPERLESS_DB_TYPE:-postgres}"
+      PAPERLESS_DB_USER: "${PAPERLESS_DB_USER:-paperless}"
+      PAPERLESS_DB_PASSWORD: "${PAPERLESS_DB_PASSWORD:-}"
+      COPY_TAGS: "${COPY_TAGS:-}"
       KEEP_DAILY: "${KEEP_DAILY:-7}"
       KEEP_WEEKLY: "${KEEP_WEEKLY:-4}"
       KEEP_MONTHLY: "${KEEP_MONTHLY:-12}"
       KEEP_YEARLY: "${KEEP_YEARLY:-3}"
+      HDD_REPO: "${HDD_BACKUP_DIR:-/srv/hdd-backup}/${HDD_REPO_PATH:-homelab-backups}"
     volumes:
       - ./config/rclone:/config/rclone:ro
       - ./config/excludes:/config/excludes:ro
       - ./scripts:/scripts:ro
       - ./config/restic-password:/run/secrets/restic_password:ro
       - ${IMMICH_DATA:-/srv/immich}:/data/immich:ro
-      - ${NEXTCLOUD_DATA:-/srv/nextcloud/data}:/data/nextcloud:ro
-      - ${NEXTCLOUD_CONFIG:-/srv/nextcloud/config}:/data/nextcloud-config:ro
-      - ${VM_BACKUP_DIR:-/srv/vzdump}:/data/vms:ro
+      - ${PAPERLESS_DATA:-/opt/paperless}:/data/paperless:ro
+      - ${N8N_DATA:-/opt/n8n}:/data/n8n:ro
+      - ${BAUKASTEN_QUEUE_DIR:-/data/baukasten/queue}:/data/baukasten-queue:ro
+      - ${TRAEFIK_CONFIG:-/opt/traefik}:/data/traefik:ro
+      - ${AIO_BORG_DIR:-/mnt/aio-backup/nextcloud-aio-borg}:/data/aio-borg:ro
       - ${VM_CONFIG_DIR:-/srv/vm-backups}:/data/vm-config:ro
+      - ${VM_BACKUP_DIR:-/srv/vzdump}:/data/vms:ro
       - ${STAGING_DIR:-/srv/backup-staging}:/data/staging
       - ${RESTORE_DIR:-/srv/restore}:/restore
+      - ${HDD_BACKUP_DIR:-/srv/hdd-backup}:/data/target-hdd
       - /var/run/docker.sock:/var/run/docker.sock
       - restic-cache:/cache
 

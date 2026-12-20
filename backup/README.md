@@ -1,6 +1,6 @@
 # Backup-Stack (restic → Google Drive, clientseitig verschlüsselt)
 
-Sichert **Immich**, **Nextcloud** (Daten + Config + Datenbank), **VM-Dumps** (KVM/libvirt) und **VM-Config-Exporte** (Ansible, siehe `ansible/`) verschlüsselt nach **Google Drive**.
+Sichert **Immich**, **Paperless**, **n8n**, **Traefik**, **Nextcloud** (via AIO-Borg-Repo), **VM-Dumps** (KVM/libvirt) und **VM-Config-Exporte** (Ansible, siehe `ansible/`) verschlüsselt nach **Google Drive**; wöchentlich `restic copy` auf eine HDD.
 
 ## Architektur
 
@@ -83,6 +83,16 @@ Cron-Alternative: `0 3 * * * cd /srv/homelab/backup && docker compose run --rm b
 
 Der Ordner `ansible/` enthält ein Playbook, das **vor dem Backup-Lauf** (systemd: 02:30 Uhr) per SSH die Konfiguration aller VMs einsammelt und nach `/srv/vm-backups/ansible/<vm>` exportiert. Der Backup-Container nimmt das Verzeichnis als `/data/vm-config` mit auf und sichert es mit Tags `vm-config:<name>`. Siehe `ansible/README.md`.
 
+### Nextcloud AIO: Backup via AIO-Borg
+
+Nextcloud AIO sichert sich selbst über seinen **eingebauten Borg-Backup** (app-konsistent: Maintenance-Modus + DB-Dump + Config + Daten in einem Repo, auf einer eigenen HDD). Der restic-Stack nimmt das fertige Borg-Repo nur noch als Quelle mit und bringt es offsite nach Google Drive:
+
+- In der AIO-Weboberfläche (Port 8080) ist der Borg-Backup bereits eingerichtet; **Backup-Uhrzeit vor 03:00** wählen (z.B. 02:00), damit restic das fertige Repo mitnimmt.
+- `.env`: `AIO_BORG_DIR` auf den Pfad des Borg-Backup-Verzeichnisses setzen (Mount in der nextcloud-VM), z.B. `/mnt/aio-backup/nextcloud-aio-borg`. Quelle wird mit Tag `aio-borg` gesichert.
+- **Kein** NC-DB-Dump und kein NEXTCLOUD_DATA-Mount mehr nötig - das Borg-Repo enthält alles. Restore läuft über den offiziellen AIO-Weg (Borg-Restore im Mastercontainer).
+- Die HDD-Zweitkopie überspringt den Tag `aio-borg` (liegt schon auf einer HDD) - siehe `COPY_TAGS` in `.env`.
+- Datenbanken: nur **Immich** (`immich_postgres`, postgres) und **Paperless** (`paperless-db-1`, postgres) werden per `docker exec` gedumpt. Redis/Valkey- und Model-Cache-Volumes werden nicht gesichert (regenerierbar).
+
 ### VMs (KVM/libvirt)
 
 `scripts/libvirt-vm-backup.sh` läuft **auf dem libvirt-Host** und exportiert:
@@ -133,6 +143,76 @@ BASE_IMAGE=/srv/images/ubuntu-base-v1.qcow2 VM_NAME=dns-vm OVERLAY_SIZE=20G \
 - Basis-Image: einmal pro Version ins Backup (klein, dedupliziert gut).
 - Pro VM: Overlay (meist MB-Bereich) + Daten-Disk-Inhalte via restic + Ansible-Config-Export.
 - Für Overlay-basierte Tier-1-VMs ist `DUMP_IMAGES=yes` i. d. R. unnötig - Overlay + Config reichen zum Rebuild.
+
+## Monitoring (Prometheus/Grafana)
+
+Der Stack schreibt Status-Metriken in den **textfile collector** von node_exporter; Prometheus/Grafana übernimmt das Alerting.
+
+### Backup-Frische (Szenario "Backup läuft still fehl")
+
+`systemd/homelab-backup.service` schreibt nach jedem erfolgreichen Lauf via `ExecStartPost`:
+
+```
+backup_last_success_timestamp_seconds <unix-epoch>
+```
+
+Alert: `time() - backup_last_success_timestamp_seconds > 86400` → Backup älter als 24 h (siehe `monitoring/prometheus-alerts.yml`).
+
+### qcow2/Overlay-Grössen
+
+`monitoring/qcow2-metrics.sh` (Cron auf dem KVM-Host, alle 15 min) schreibt `qcow2_image_size_bytes{image,kind}` für Basis-Images und Overlays (`qemu-img info`). Damit siehst du in Grafana, welche VM ihr Overlay aufbläht (`virt-sparsify`-Kandidat).
+
+### Einrichtung
+
+```bash
+# node_exporter mit textfile collector:
+#   --collector.textfile.directory=/var/lib/node_exporter/textfile
+sudo mkdir -p /var/lib/node_exporter/textfile
+
+# Overlay-Metriken per Cron (KVM-Host):
+# /etc/cron.d/qcow2-metrics
+# */15 * * * * root /srv/homelab/backup/monitoring/qcow2-metrics.sh >> /var/log/qcow2-metrics.log 2>&1
+
+# Alert-Regeln in Prometheus einbinden:
+#   rule_files: ["/etc/prometheus/rules/homelab-backup.yml"]
+```
+
+Host-Pool-Platz (`/srv`) überwacht der normale node_exporter (`node_filesystem_avail_bytes`), inkl. `predict_linear`-Regel für "Platte in X Tagen voll".
+
+## Zweites Backup-Ziel: HDD (NFS von der Storj-VM)
+
+Neben Google Drive wird eine **zweite restic-Repo-Kopie auf eine HDD** geschrieben, die in der Storj-VM hängt und per NFS an den Host freigegeben wird (`restic copy`, sonntags 05:00 über `homelab-backup-copy.timer`).
+
+### Einrichtung (Storj-VM)
+
+```bash
+# 1. Backup-Ordner mit Puffer anlegen; Storj allocated-space in der
+#    Storj-config.yaml mind. 100-200 GB UNTER der HDD-Grösse setzen,
+#    sonst füllt Storj die Platte voll und restic bricht ab!
+sudo mkdir -p /srv/hdd-backup/homelab-backups
+
+# 2. NFS-Export (nur an den KVM-Host):
+# /etc/exports:
+#   /srv/hdd-backup 192.168.1.1(rw,sync,no_subtree_check,root_squash)
+sudo apt install nfs-kernel-server && sudo exportfs -ra
+```
+
+### Einrichtung (KVM-Host)
+
+```bash
+sudo mkdir -p /srv/hdd-backup
+# /etc/fstab:
+#   storj-vm:/srv/hdd-backup /srv/hdd-backup nfs defaults,noauto,_netdev,x-systemd.automount 0 0
+sudo systemctl daemon-reload && sudo mount /srv/hdd-backup
+```
+
+In `.env`: `HDD_BACKUP_DIR=/srv/hdd-backup`. Das Ziel-Repo wird beim ersten Lauf automatisch initialisiert (gleiches restic-Passwort). Retention wird auf dem Zweit-Repo separat aufgeräumt (`scripts/copy-to-hdd.sh`).
+
+### Hinweise
+
+- **3-2-1:** Originale + Google Drive (offsite, verschlüsselt) + HDD (vor Ort, verschlüsselt) = erfüllt.
+- **Andere Ausfallprofile:** HDD und Server sterben bei Brand/Diebstahl zusammen - die HDD ersetzt kein Offsite, sie ergänzt es. Gelegentlich prüfen, ob der Mount steht (`mountpoint /srv/hdd-backup`); Alert `HddCopyTooOld` via Metrik `hdd_copy_last_success_timestamp_seconds`.
+- **Storj-IO:** restic copy erzeugt Schreiblast auf derselben Platte wie die Storj-Node. Nachts um 05:00 ist das unkritisch; wenn die Node darauf empfindlich reagiert (Audits!), den Copy-Lauf auf z.B. Sonntag verlegen oder drosseln.
 
 ## Restore
 

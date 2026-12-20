@@ -45,40 +45,30 @@ dump_db() {
   esac
 }
 
+backup_source() {
+  tag=$1
+  src=$2
+  critical=$3   # "critical" = fehlender Pfad bricht den Lauf ab
+  if [ ! -d "$src" ]; then
+    if [ "$critical" = "critical" ]; then
+      die "CRITICAL source fehlt: $src (Tag '$tag') - Backup abgebrochen"
+    fi
+    log "skip $src (Tag '$tag', nicht gemountet/leer)"
+    return 0
+  fi
+  if [ -z "$(ls -A "$src" 2>/dev/null)" ]; then
+    log "skip $src (Tag '$tag', Verzeichnis leer)"
+    return 0
+  fi
+  log "backing up $src (tag: $tag)"
+  extra=""
+  [ -f "/config/excludes/$tag.txt" ] && extra="--exclude-file /config/excludes/$tag.txt"
+  restic backup "$src" --tag "$tag" --exclude-file /config/excludes/global.txt $extra
+}
+
+# --- DB-Dumps (Immich, Paperless) ---
 dump_db "${IMMICH_DB_CONTAINER:-}" "${IMMICH_DB_TYPE:-postgres}" "${IMMICH_DB_USER:-postgres}" "${IMMICH_DB_PASSWORD:-}" "$DUMPS/immich-postgres.sql"
-dump_db "${NEXTCLOUD_DB_CONTAINER:-}" "${NEXTCLOUD_DB_TYPE:-mariadb}" "${NEXTCLOUD_DB_USER:-nextcloud}" "${NEXTCLOUD_DB_PASSWORD:-}" "$DUMPS/nextcloud-db.sql"
-
-if [ -d /data/immich ]; then
-  log "backing up immich"
-  restic backup /data/immich --tag immich --exclude-file /config/excludes/global.txt --exclude-file /config/excludes/immich.txt
-else
-  log "skip immich (/data/immich not mounted)"
-fi
-
-if [ -d /data/nextcloud ]; then
-  log "backing up nextcloud"
-  restic backup /data/nextcloud /data/nextcloud-config --tag nextcloud --exclude-file /config/excludes/global.txt --exclude-file /config/excludes/nextcloud.txt
-else
-  log "skip nextcloud (/data/nextcloud not mounted)"
-fi
-
-if [ -d /data/vms ] && [ -n "$(ls -A /data/vms 2>/dev/null)" ]; then
-  log "backing up vm dumps"
-  restic backup /data/vms --tag vms --exclude-file /config/excludes/global.txt
-else
-  log "skip vms (/data/vms empty or not mounted)"
-fi
-
-if [ -d /data/vm-config ] && [ -n "$(ls -A /data/vm-config 2>/dev/null)" ]; then
-  log "backing up vm config exports"
-  for dir in /data/vm-config/*/; do
-    [ -d "$dir" ] || continue
-    name=$(basename "$dir")
-    restic backup "$dir" --tag "vm-config:$name" --exclude-file /config/excludes/global.txt
-  done
-else
-  log "skip vm config exports (/data/vm-config empty or not mounted)"
-fi
+dump_db "${PAPERLESS_DB_CONTAINER:-}" "${PAPERLESS_DB_TYPE:-postgres}" "${PAPERLESS_DB_USER:-paperless}" "${PAPERLESS_DB_PASSWORD:-}" "$DUMPS/paperless-postgres.sql"
 
 if ls "$DUMPS"/*.sql >/dev/null 2>&1; then
   log "backing up db dumps"
@@ -86,6 +76,20 @@ if ls "$DUMPS"/*.sql >/dev/null 2>&1; then
 else
   log "skip db dumps (none created)"
 fi
+
+# --- Nextcloud AIO: fertiges Borg-Repo (Uhrzeit im AIO < 03:00 setzen!) ---
+backup_source aio-borg /data/aio-borg critical
+
+# --- Datenquellen ---
+backup_source immich /data/immich critical
+backup_source paperless /data/paperless critical
+backup_source n8n /data/n8n critical
+backup_source baukasten-queue /data/baukasten-queue optional
+backup_source traefik /data/traefik critical
+
+# --- VM-Konfiguration und VM-Dumps ---
+backup_source vm-config /data/vm-config optional
+backup_source vms /data/vms optional
 
 log "snapshots:"
 restic snapshots --compact

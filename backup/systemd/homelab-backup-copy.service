@@ -1,0 +1,11 @@
+[Unit]
+Description=Homelab backup copy to secondary target (restic copy -> HDD)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/homelab/backup
+ExecStart=/usr/bin/docker compose run --rm backup /scripts/copy-to-hdd.sh
+# Metrik fuer Alerting (HDD-Copy-Frische)
+ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "hdd_copy_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-backup-copy.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-backup-copy.prom'

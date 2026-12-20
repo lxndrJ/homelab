@@ -84,6 +84,7 @@ backup_source aio-borg /data/aio-borg critical
 backup_source immich /data/immich critical
 backup_source paperless /data/paperless critical
 backup_source n8n /data/n8n critical
+backup_source baukasten-queue /data/baukasten-queue optional
 backup_source traefik /data/traefik critical
 
 # --- VM-Konfiguration und VM-Dumps ---

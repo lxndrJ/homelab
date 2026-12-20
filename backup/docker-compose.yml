@@ -35,6 +35,7 @@ services:
       - ${IMMICH_DATA:-/srv/immich}:/data/immich:ro
       - ${PAPERLESS_DATA:-/opt/paperless}:/data/paperless:ro
       - ${N8N_DATA:-/opt/n8n}:/data/n8n:ro
+      - ${BAUKASTEN_QUEUE_DIR:-/data/baukasten/queue}:/data/baukasten-queue:ro
       - ${TRAEFIK_CONFIG:-/opt/traefik}:/data/traefik:ro
       - ${AIO_BORG_DIR:-/mnt/aio-backup/nextcloud-aio-borg}:/data/aio-borg:ro
       - ${VM_CONFIG_DIR:-/srv/vm-backups}:/data/vm-config:ro

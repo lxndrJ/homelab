@@ -7,3 +7,5 @@ After=docker.service
 Type=oneshot
 WorkingDirectory=/srv/homelab/backup
 ExecStart=/usr/bin/docker compose run --rm backup /scripts/backup.sh
+# Backup-Frische als Prometheus-Metrik (node_exporter textfile collector)
+ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "backup_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-backup.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-backup.prom'

@@ -1,0 +1,43 @@
+# Prometheus-Alert-Regeln für den Homelab-Backup-Stack
+# rule_files in prometheus.yml einbinden:
+#   rule_files: ["/etc/prometheus/rules/homelab-backup.yml"]
+groups:
+  - name: homelab-backup
+    rules:
+      - alert: BackupTooOld
+        expr: time() - backup_last_success_timestamp_seconds > 86400
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Backup älter als 24 h"
+          description: "Der letzte erfolgreiche restic-Backup-Lauf liegt mehr als 24 h zurück (Timer gebrochen, rclone-Token abgelaufen oder Volume voll?)."
+
+      - alert: BackupNeverRan
+        expr: absent(backup_last_success_timestamp_seconds)
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Keine Backup-Metrik vorhanden"
+          description: "homelab-backup.service hat noch keinen Metrik-Punkt geschrieben - prüfen, ob der Timer aktiv ist."
+
+      - alert: HostPoolFillingUp
+        expr: |
+          predict_linear(node_filesystem_avail_bytes{mountpoint="/srv"}[24h], 7*86400) < 0
+          and node_filesystem_avail_bytes{mountpoint="/srv"} / node_filesystem_size_bytes{mountpoint="/srv"} < 0.2
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Images-Pool wird in ~7 Tagen voll"
+          description: "Bei aktuellem Trend ist /srv in 7 Tagen aufgebraucht - Overlays verkleinern (virt-sparsify) oder Platte erweitern."
+
+      - alert: HostPoolCritical
+        expr: (1 - node_filesystem_avail_bytes{mountpoint="/srv"} / node_filesystem_size_bytes{mountpoint="/srv"}) > 0.9
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Images-Pool zu 90 % voll"
+          description: "VMs können bei vollem Pool einfrieren (I/O error). Sofort Platz schaffen."

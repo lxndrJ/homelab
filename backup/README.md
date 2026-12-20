@@ -158,7 +158,7 @@ BASE_IMAGE=/srv/images/ubuntu-base-v1.qcow2 VM_NAME=dns-vm OVERLAY_SIZE=20G \
 
 ### Pflege-Regeln
 
-1. **Basis-Image nie verändern.** Updates = neue Datei (`ubuntu-base-v2.qcow2`), alte Version behalten; Basis-Images liegen mit im Backup.
+1. **Basis-Image nie verändern.** Updates = neue Datei (`ubuntu-base-v2.qcow2`), alte Version optional lokal behalten (Rollback-Geschwindigkeit, kein restic-Objekt).
 2. **Umstellen auf neue Basis:** `qemu-img rebase -b /srv/images/ubuntu-base-v2.qcow2 overlays/<vm>.qcow2` (VM vorher stoppen).
 3. **Maximal 2 Ebenen** (Basis + Overlay). Keine Overlays auf Overlays - die Backing-Chains werden sonst unübersichtlich.
 4. **Anwendungsdaten immer auf einer separaten Disk** ohne Backing-File; im Overlay nur OS/Config. Dann bleibt das Overlay klein.
@@ -166,7 +166,7 @@ BASE_IMAGE=/srv/images/ubuntu-base-v1.qcow2 VM_NAME=dns-vm OVERLAY_SIZE=20G \
 
 ### Backup-Auswirkungen
 
-- Basis-Image: einmal pro Version ins Backup (klein, dedupliziert gut).
+- **Basis-Image: NICHT im Backup.** Es ist über `cloud-images.ubuntu.com` jederzeit reproduzierbar (Download + `qemu-img resize` + ggf. `virt-customize`). Die Overlays und Daten sind das, was gesichert wird.
 - Pro VM: Overlay (meist MB-Bereich) + Daten-Disk-Inhalte via restic + Ansible-Config-Export.
 - Für Overlay-basierte Tier-1-VMs ist `DUMP_IMAGES=yes` i. d. R. unnötig - Overlay + Config reichen zum Rebuild.
 

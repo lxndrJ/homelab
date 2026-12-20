@@ -1,7 +1,7 @@
 #!/bin/sh
 # Kopiert Snapshots vom Google-Drive-Repo in das Zweit-Repo auf der HDD
-# (NFS-Share der Storj-VM, siehe README). Retention wird im Ziel separat
-# aufgeraeumt. Gleiches restic-Passwort wie im Haupt-Repo.
+# (NFS-Share der Storj-VM, siehe README). Nur die Tags aus COPY_TAGS -
+# 'aio-borg' liegt bereits auf einer eigenen HDD und wird geskippt.
 . /scripts/lib.sh
 
 SOURCE_REPO="rclone:${RCLONE_REMOTE:-gdrive}:${RCLONE_PATH:-homelab-backups}"
@@ -17,9 +17,15 @@ if [ ! -f "$TARGET_REPO/config" ]; then
   restic -r "$TARGET_REPO" init
 fi
 
-log "copying snapshots: gdrive -> hdd"
-# Quelle kommt aus RESTIC_REPOSITORY (compose env), Ziel explizit:
-restic copy --repo2 "$TARGET_REPO" --password-file2 /run/secrets/restic_password
+TAGFLAGS=""
+IFS=","
+for t in ${COPY_TAGS:-immich,paperless,n8n,traefik,vm-config,vms,db}; do
+  TAGFLAGS="$TAGFLAGS --tag $t"
+done
+unset IFS
+
+log "copying snapshots: gdrive -> hdd (tags: ${COPY_TAGS:-immich,paperless,n8n,traefik,vm-config,vms,db})"
+restic copy --repo2 "$TARGET_REPO" --password-file2 /run/secrets/restic_password $TAGFLAGS
 
 log "pruning secondary repository (hdd)"
 restic -r "$TARGET_REPO" forget \

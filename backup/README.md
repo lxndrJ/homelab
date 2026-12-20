@@ -169,6 +169,41 @@ sudo mkdir -p /var/lib/node_exporter/textfile
 
 Host-Pool-Platz (`/srv`) überwacht der normale node_exporter (`node_filesystem_avail_bytes`), inkl. `predict_linear`-Regel für "Platte in X Tagen voll".
 
+## Zweites Backup-Ziel: HDD (NFS von der Storj-VM)
+
+Neben Google Drive wird eine **zweite restic-Repo-Kopie auf eine HDD** geschrieben, die in der Storj-VM hängt und per NFS an den Host freigegeben wird (`restic copy`, sonntags 05:00 über `homelab-backup-copy.timer`).
+
+### Einrichtung (Storj-VM)
+
+```bash
+# 1. Backup-Ordner mit Puffer anlegen; Storj allocated-space in der
+#    Storj-config.yaml mind. 100-200 GB UNTER der HDD-Grösse setzen,
+#    sonst füllt Storj die Platte voll und restic bricht ab!
+sudo mkdir -p /srv/hdd-backup/homelab-backups
+
+# 2. NFS-Export (nur an den KVM-Host):
+# /etc/exports:
+#   /srv/hdd-backup 192.168.1.1(rw,sync,no_subtree_check,root_squash)
+sudo apt install nfs-kernel-server && sudo exportfs -ra
+```
+
+### Einrichtung (KVM-Host)
+
+```bash
+sudo mkdir -p /srv/hdd-backup
+# /etc/fstab:
+#   storj-vm:/srv/hdd-backup /srv/hdd-backup nfs defaults,noauto,_netdev,x-systemd.automount 0 0
+sudo systemctl daemon-reload && sudo mount /srv/hdd-backup
+```
+
+In `.env`: `HDD_BACKUP_DIR=/srv/hdd-backup`. Das Ziel-Repo wird beim ersten Lauf automatisch initialisiert (gleiches restic-Passwort). Retention wird auf dem Zweit-Repo separat aufgeräumt (`scripts/copy-to-hdd.sh`).
+
+### Hinweise
+
+- **3-2-1:** Originale + Google Drive (offsite, verschlüsselt) + HDD (vor Ort, verschlüsselt) = erfüllt.
+- **Andere Ausfallprofile:** HDD und Server sterben bei Brand/Diebstahl zusammen - die HDD ersetzt kein Offsite, sie ergänzt es. Gelegentlich prüfen, ob der Mount steht (`mountpoint /srv/hdd-backup`); Alert `HddCopyTooOld` via Metrik `hdd_copy_last_success_timestamp_seconds`.
+- **Storj-IO:** restic copy erzeugt Schreiblast auf derselben Platte wie die Storj-Node. Nachts um 05:00 ist das unkritisch; wenn die Node darauf empfindlich reagiert (Audits!), den Copy-Lauf auf z.B. Sonntag verlegen oder drosseln.
+
 ## Restore
 
 ```bash

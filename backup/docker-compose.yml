@@ -25,6 +25,7 @@ services:
       KEEP_WEEKLY: "${KEEP_WEEKLY:-4}"
       KEEP_MONTHLY: "${KEEP_MONTHLY:-12}"
       KEEP_YEARLY: "${KEEP_YEARLY:-3}"
+      HDD_REPO: "${HDD_BACKUP_DIR:-/srv/hdd-backup}/${HDD_REPO_PATH:-homelab-backups}"
     volumes:
       - ./config/rclone:/config/rclone:ro
       - ./config/excludes:/config/excludes:ro
@@ -37,6 +38,7 @@ services:
       - ${VM_CONFIG_DIR:-/srv/vm-backups}:/data/vm-config:ro
       - ${STAGING_DIR:-/srv/backup-staging}:/data/staging
       - ${RESTORE_DIR:-/srv/restore}:/restore
+      - ${HDD_BACKUP_DIR:-/srv/hdd-backup}:/data/target-hdd
       - /var/run/docker.sock:/var/run/docker.sock
       - restic-cache:/cache
 

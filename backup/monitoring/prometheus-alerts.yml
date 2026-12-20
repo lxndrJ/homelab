@@ -22,6 +22,24 @@ groups:
           summary: "Keine Backup-Metrik vorhanden"
           description: "homelab-backup.service hat noch keinen Metrik-Punkt geschrieben - prüfen, ob der Timer aktiv ist."
 
+      - alert: HddCopyTooOld
+        expr: time() - hdd_copy_last_success_timestamp_seconds > 8*86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "HDD-Zweitkopie älter als 8 Tage"
+          description: "restic copy auf die HDD läuft wöchentlich (So 05:00) - NFS-Mount der Storj-VM prüfen oder Copy-Lauf manuell starten."
+
+      - alert: HddCopyNeverRan
+        expr: absent(hdd_copy_last_success_timestamp_seconds)
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Keine HDD-Copy-Metrik vorhanden"
+          description: "homelab-backup-copy.service hat noch nichts geschrieben - Timer installiert und NFS-Mount aktiv?"
+
       - alert: HostPoolFillingUp
         expr: |
           predict_linear(node_filesystem_avail_bytes{mountpoint="/srv"}[24h], 7*86400) < 0

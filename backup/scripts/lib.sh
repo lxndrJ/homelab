@@ -31,6 +31,15 @@ S3_OBJECT_LOCK_DAYS="${S3_OBJECT_LOCK_DAYS:-30}"
 # Unquoted verwenden: S3_LOCK_FLAGS
 S3_LOCK_FLAGS="--s3-object-lock-mode COMPLIANCE --s3-object-lock-retain-until-date ${S3_OBJECT_LOCK_DAYS}d"
 
+# rclone-Robustheit: Connection-/IO-Timeouts und Retries, damit ein haengender
+# Remote-Aufruf (S3/GDrive) den Lauf nicht unbegrenzt blockiert. RCLONE_BWLIMIT
+# (z. B. "20M", leer = unlimitiert) schuetzt den Uplink im Backup-Fenster.
+# Unquoted verwenden: RCLONE_NET_FLAGS
+RCLONE_NET_FLAGS="--contimeout 30s --timeout 5m --retries 3 --low-level-retries 10"
+if [ -n "${RCLONE_BWLIMIT:-}" ]; then
+  RCLONE_NET_FLAGS="$RCLONE_NET_FLAGS --bwlimit $RCLONE_BWLIMIT"
+fi
+
 restic_unlock() {
   restic -r "$GDRIVE_REPO" unlock --remove-all >/dev/null 2>&1 || true
   if [ -d "$S3_LOCAL_REPO" ]; then

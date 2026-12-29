@@ -19,6 +19,9 @@ FREEZE=${FREEZE:-no}
 DOMAINS=${DOMAINS:-}
 
 mkdir -p "$CONF_DIR/pools" "$CONF_DIR/nvram" "$DUMP_DIR"
+# VM-XMLs/NVRAM/LVM-Metadaten koennen Secrets und Interna enthalten:
+# Verzeichnis nur fuer root lesbar (der Backup-Container liest es per NFS als root).
+chmod 700 "$CONF_DIR"
 
 export_domain() {
   d=$1

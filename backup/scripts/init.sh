@@ -3,11 +3,11 @@
 
 remote=${RCLONE_REMOTE:-gdrive}
 log "checking rclone remote '$remote'"
-rclone lsd "$remote:" --max-depth 1 >/dev/null || die "rclone remote '$remote' not reachable (check config/rclone.conf and token)"
+rclone lsd "$remote:" --max-depth 1 $RCLONE_NET_FLAGS >/dev/null || die "rclone remote '$remote' not reachable (check config/rclone.conf and token)"
 
 s3remote=${S3_RCLONE_REMOTE:-hetzner}
 log "checking rclone remote '$s3remote'"
-rclone lsd "$s3remote:" --max-depth 1 >/dev/null || die "rclone remote '$s3remote' not reachable (check config/rclone.conf and S3 credentials)"
+rclone lsd "$s3remote:" --max-depth 1 $RCLONE_NET_FLAGS >/dev/null || die "rclone remote '$s3remote' not reachable (check config/rclone.conf and S3 credentials)"
 
 if restic -r "$GDRIVE_REPO" snapshots >/dev/null 2>&1; then
   log "GDrive restic repository already initialized"

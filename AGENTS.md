@@ -21,7 +21,7 @@ shellcheck ist im Repo nicht konfiguriert.
 ## Shell-/Ansible-Stil
 
 - Alle Skripte sind `#!/bin/sh` (BusyBox/Alpine) — **keine Bashismen** (Arrays, `[[ ]]`, `local` in Bash-Form usw.).
-- `$extra` (backup.sh) und `$S3_LOCK_FLAGS` sind **absichtlich** unquoted (Word-Splitting, im Code kommentiert) — nicht "reparieren".
+- `$extra` (backup.sh) sowie `$S3_LOCK_FLAGS` und `$RCLONE_NET_FLAGS` (lib.sh) sind **absichtlich** unquoted (Word-Splitting, im Code kommentiert) — nicht "reparieren".
 - `failed_when: false` bei den `/etc`-Syncs in `site.yml` ist Absicht: nicht jede VM hat alle Pfade.
 
 ## Design-Zwänge — nicht brechen
@@ -30,6 +30,8 @@ shellcheck ist im Repo nicht konfiguriert.
 - restic schreibt nie direkt ins S3-Bucket (legt/löscht Lock-Dateien) → Umweg lokales Repo + `rclone copy` mit Object-Lock-Headern (siehe Kommentare in `lib.sh`).
 - rclone ≥ 1.75 ist für Object Lock nötig; das Dockerfile ersetzt das alte Alpine-rclone bewusst durch ein statisches Binary (gepinnt: 1.76.1).
 - Nextcloud läuft **ausschließlich** über das fertige AIO-Borg-Repo (`/data/aio-borg`) — keinen separaten NC-Dump/Mount wieder einführen. Copy nur ohne `aio-lockfile`.
+- `backup.sh` ist **fehlertolerant je Ziel**: Einzelfehler (Quelle fehlt, Dump schlägt fehl, GDrive-/S3-Copy bricht ab, `aio-lockfile` vorhanden) werden per `note_failure` gesammelt, die übrigen Ziele laufen weiter, am Ende folgt `exit 1`. Nur Vorbedingungen, ohne die gar nichts geht (restic-Passwort, `rclone.conf`, nicht initialisiertes S3-Repo, unbekannte DB-Type), nutzen `die`. Nicht zurück auf "erster Fehler bricht alles ab" umbauen — sonst blockiert ein GDrive-Problem das S3-Offsite-Backup.
+- Jede Stufe der Kette schreibt per `ExecStartPost` eine Frische-Metrik in den node_exporter-textfile-Collector (`vm_dump_…`, `ansible_export_…`, `backup_…`, `backup_maintenance_…`) mit zugehörigem Alert in `backup/monitoring/prometheus-alerts.yml`. Neue Units brauchen dieselbe Metrik, sonst fallen sie still aus.
 - Timing-Kette einhalten: AIO-Backup < 02:00 → VM-Dump + libvirt/LVM-Export (`homelab-vm-dump.timer`, KVM-Host) 02:00 → Ansible-Timer 02:30 → `homelab-backup.timer` 03:00 → Maintenance So 04:00. Exporte müssen vor `backup.sh` fertig sein.
 - Golden-Image-Regeln: Basis-Image nie verändern (neue Version = neue Datei `…-vN.qcow2`), max. 2 Ebenen (Base + Overlay), App-Daten immer auf separater Disk ohne Backing-File.
 - systemd-Units hardcoden `/srv/homelab` — bei Umzug Pfade anpassen (sed-Befehle in den READMEs).

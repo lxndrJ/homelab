@@ -17,6 +17,7 @@ services:
       S3_RCLONE_PATH: "${S3_RCLONE_PATH:-homelab-backups/restic}"
       AIO_BORG_S3_PATH: "${AIO_BORG_S3_PATH:-homelab-backups/nextcloud-aio-borg}"
       S3_OBJECT_LOCK_DAYS: "${S3_OBJECT_LOCK_DAYS:-30}"
+      RCLONE_BWLIMIT: "${RCLONE_BWLIMIT:-}"
       TZ: "${TZ:-Europe/Berlin}"
       IMMICH_DB_CONTAINER: "${IMMICH_DB_CONTAINER:-}"
       IMMICH_DB_TYPE: "${IMMICH_DB_TYPE:-postgres}"

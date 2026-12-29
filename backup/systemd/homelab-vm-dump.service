@@ -21,5 +21,11 @@ Environment=FREEZE=yes
 # gilt fuer XML-Export und Image-Dump). Namen an die eigenen VMs anpassen.
 # DUMP_DIR sollte auf einer eigenen LV liegen, NICHT auf der Backup-HDD (die
 # haengt per Passthrough in der Backup-VM).
-Environment=DOMAINS=monitor-vm gpu-vm storj-vm
+# Quoting ist Pflicht: ohne Anfuehrungszeichen wuerde systemd nur den ersten
+# Namen zuweisen und die restlichen als eigene (ungueltige) Zuweisungen
+# verwerfen (systemd-analyze verify meldet das).
+Environment="DOMAINS=monitor-vm gpu-vm storj-vm"
 ExecStart=/srv/homelab/backup/scripts/libvirt-vm-backup.sh
+# Export-Frische als Prometheus-Metrik (node_exporter textfile collector auf
+# dem KVM-Host) - ohne sie faellt ein still fehlgeschlagener Export nicht auf.
+ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "vm_dump_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-vm-dump.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-vm-dump.prom'

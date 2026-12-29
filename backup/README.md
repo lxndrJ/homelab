@@ -70,6 +70,12 @@ docker compose run --rm backup /scripts/check.sh
 
 `prune.sh` räumt **nur das GDrive-Repo** auf. Auf den Object-Lock-Buckets wird nicht gepruned oder gelöscht; dort gilt die serverseitige Retention.
 
+### Fehlerverhalten eines Laufs
+
+Einzelne Ziele sind voneinander entkoppelt: Schlägt ein Ziel fehl (z. B. GDrive-Token abgelaufen, eine kritische Quelle fehlt, der S3-Copy bricht ab, das AIO-Borg-Repo fehlt oder ist gelockt), **werden die übrigen Ziele trotzdem gesichert**. Der Lauf endet danach mit Exit 1 und loggt `backup finished WITH FAILURES: <ziele>`. Konsequenz: `homelab-backup.service` gilt als fehlgeschlagen, die Frische-Metrik wird nicht geschrieben und `BackupTooOld` meldet sich — aber das S3-Offsite-Backup fällt nicht wegen eines GDrive-Problems aus.
+
+Nur Vorbedingungen, ohne die gar nichts geht, brechen sofort ab (`die`): fehlendes restic-Passwort, fehlende `rclone.conf`, nicht initialisiertes lokales S3-Repo, unbekannte DB-Type.
+
 ### Automatisierung (systemd, auf dem Docker-Host)
 
 ```bash
@@ -91,7 +97,7 @@ Nextcloud AIO sichert sich selbst über seinen eingebauten, verschlüsselten Bor
 
 - In der AIO-Weboberfläche (Port 8080) ist der Borg-Backup bereits eingerichtet; **Backup-Uhrzeit vor 03:00** wählen.
 - `.env`: `AIO_BORG_DIR` auf den Pfad des Borg-Backup-Verzeichnisses auf der HDD setzen. `AIO_BORG_S3_PATH` legt das Ziel im S3-Bucket fest.
-- `backup.sh` kopiert das Borg-Repo nur, wenn kein `aio-lockfile` vorhanden ist. Läuft das AIO-Backup noch, bricht der Lauf ab.
+- `backup.sh` kopiert das Borg-Repo nur, wenn kein `aio-lockfile` vorhanden ist. Läuft das AIO-Backup noch, wird die Kopie **übersprungen** und der Lauf am Ende als fehlgeschlagen beendet (keine Frische-Metrik → `BackupTooOld`-Alert). Die übrigen Ziele werden trotzdem gesichert.
 - **Kein** NC-DB-Dump und kein NEXTCLOUD_DATA-Mount mehr nötig — das Borg-Repo enthält alles und ist durch AIO verschlüsselt.
 - Restore: Borg-Repo von S3 in ein frisches lokales Verzeichnis kopieren und in AIO als Backup-Quelle verwenden (Borg-Encryption-Passwort erforderlich):
 
@@ -182,13 +188,26 @@ Der Stack schreibt Status-Metriken in den **textfile collector** von node_export
 
 ### Backup-Frische (Szenario "Backup läuft still fehl")
 
-`systemd/homelab-backup.service` schreibt nach jedem erfolgreichen Lauf via `ExecStartPost`:
+Jede Stufe der Kette schreibt nach einem **erfolgreichen** Lauf via `ExecStartPost` eine Frische-Metrik in den textfile collector:
 
-```
-backup_last_success_timestamp_seconds <unix-epoch>
-```
+| Unit | Metrik | Alert |
+|---|---|---|
+| `homelab-vm-dump.service` (KVM-Host) | `vm_dump_last_success_timestamp_seconds` | `VmDumpTooOld` (> 25 h), `VmDumpNeverRan` |
+| `homelab-ansible-export.service` | `ansible_export_last_success_timestamp_seconds` | `AnsibleExportTooOld` (> 25 h), `AnsibleExportNeverRan` |
+| `homelab-backup.service` | `backup_last_success_timestamp_seconds` | `BackupTooOld` (> 24 h), `BackupNeverRan` |
+| `homelab-backup-maintenance.service` | `backup_maintenance_last_success_timestamp_seconds` | `BackupMaintenanceTooOld` (> 8 Tage), `BackupMaintenanceNeverRan` |
 
-Die Metrik wird erst nach erfolgreichem GDrive-Backup, S3-restic-Kopie **und** Nextcloud-Borg-Kopie geschrieben. Alert: `time() - backup_last_success_timestamp_seconds > 86400` → Backup älter als 24 h (siehe `monitoring/prometheus-alerts.yml`).
+Die Backup-Metrik wird erst nach erfolgreichem GDrive-Backup, S3-restic-Kopie **und** Nextcloud-Borg-Kopie geschrieben. Die Stufen-Metriken sind wichtig, weil `vm-config`/`vms` im Backup nur *optionale* Tags sind: Ohne sie bliebe ein ausgefallener VM-Dump oder Config-Export still, bis ein Restore die Daten vermisst. Alert: `time() - <metrik> > <schwelle>` (siehe `monitoring/prometheus-alerts.yml`).
+
+### Störungen (Kurzbefund je Alert)
+
+| Alert | Erste Prüfung | Typische Ursache / Maßnahme |
+|---|---|---|
+| `BackupTooOld` / `BackupNeverRan` | `systemctl status homelab-backup.service`, `journalctl -u homelab-backup.service -n 200`, `docker compose logs` | rclone-Token abgelaufen (`init.sh` erneut laufen lassen), S3-Key ungültig, Volume voll, `aio-lockfile` steht noch → AIO-Backup-Zeit prüfen |
+| `VmDumpTooOld` / `VmDumpNeverRan` | `journalctl -u homelab-vm-dump.service -n 200` auf dem KVM-Host | `libvirtd` nicht aktiv, `DUMP_DIR`-LV voll, `virsh backup-begin`/NBD-Fehler, `DOMAINS`-Name umbenannt |
+| `AnsibleExportTooOld` / `AnsibleExportNeverRan` | `journalctl -u homelab-ansible-export.service -n 200`, `/var/log/ansible-export.log` | VM offline, SSH-Key fehlt, `known_hosts` veraltet (Host-Key geändert → neu einscannen, siehe `../ansible/README.md`) |
+| `BackupMaintenanceTooOld` | `journalctl -u homelab-backup-maintenance.service -n 200` | `restic check` schlägt fehl (Repo-Korruption!) oder GDrive-Prune bricht ab → unbedingt manuell nachziehen |
+| `HostPoolFillingUp` / `HostPoolCritical` | `df -h /srv`, `lvs`, `qcow2_image_size_bytes` in Grafana | Overlays mit `virt-sparsify --in-place` verkleinern (VM gestoppt), altes Basis-Image löschen, LV erweitern |
 
 ### qcow2/Overlay-Grössen
 

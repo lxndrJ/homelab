@@ -106,7 +106,7 @@ rclone copy hetzner:homelab-backups/nextcloud-aio-borg /mnt/restore/nextcloud-ai
 - Domain-XMLs (`virsh dumpxml`) aller VMs nach `CONF_DIR` (Standard: `/srv/vm-backups/libvirt-config`, wird über `VM_CONFIG_DIR` mitgesichert)
 - Storage-Pool-XMLs, UEFI-NVRAM-Dateien und `/etc/libvirt/qemu`
 - LVM-Metadaten (`vgcfgbackup` + `vgs`/`lvs`/`pvs`-Listen) nach `CONF_DIR/lvm` — Rebuild-Quelle für die Storage-Topologie des Hosts (`vgcfgrestore`)
-- optional mit `DUMP_IMAGES=yes`: qcow2-Images **gestoppter** VMs nach `VM_BACKUP_DIR` (`qemu-img convert`)
+- optional mit `DUMP_IMAGES=yes`: qcow2-Images gestoppter VMs nach `VM_BACKUP_DIR` (`qemu-img convert`); mit `LIVE_BACKUP=yes` auch **laufender** VMs (Live-Backup per `virsh backup-begin`, Pull-Mode via NBD)
 
 ```bash
 # systemd auf dem KVM-Host (täglich 02:00, vor Ansible 02:30 / Backup 03:00)
@@ -119,9 +119,9 @@ sudo systemctl enable --now homelab-vm-dump.timer
 
 Cron-Alternative: `0 2 * * * root CONF_DIR=/srv/vm-backups/libvirt-config DUMP_DIR=/srv/vzdump DUMP_IMAGES=no /srv/homelab/backup/scripts/libvirt-vm-backup.sh >> /var/log/libvirt-vm-backup.log 2>&1`
 
-- `DOMAINS` leer = alle VMs; sonst Liste von Domain-Namen.
+- `DOMAINS` leer = alle VMs; sonst Liste von Domain-Namen. Gilt für XML-Export **und** Image-Dumps.
 - `DUMP_DIR` auf eine eigene LV legen (z. B. aus freien VG-Extents), **nicht** auf die Backup-HDD: Die hängt per Passthrough exklusiv in der Backup-VM, der Host kann nicht direkt darauf schreiben. Die Backup-VM holt sich die Dumps wie `CONF_DIR` per NFS-Share vom Host.
-- Laufende VMs werden beim Image-Dump übersprungen (Shutdown oder `virsh backup-begin` für Live-Backups nutzen).
+- Block-Geräte (LVs, durchgereichte Disks wie Storj-Platten) werden beim Image-Dump immer übersprungen — gestoppt wie live. File-basierte Root-Disks (qcow2) werden gedumpt.
 - Restore einer VM-Definition: `virsh define <vm>.xml`; Disk-Image zurückkopieren und in der XML auf den Pfad zeigen lassen.
 - Die Exporte landen im lokalen S3-restRepo und werden per `rclone copy` nach Hetzner S3 kopiert.
 

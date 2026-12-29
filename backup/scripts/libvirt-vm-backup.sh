@@ -2,13 +2,17 @@
 # Runs on the KVM/libvirt host (not inside the backup container).
 # Exports VM definitions (virsh dumpxml), storage pools, UEFI NVRAM files and
 # /etc/libvirt/qemu to CONF_DIR. Optionally (DUMP_IMAGES=yes) creates qcow2
-# images of STOPPED VMs in DUMP_DIR. Both directories are picked up by the
-# backup container (VM_CONFIG_DIR / VM_BACKUP_DIR).
+# images of STOPPED VMs in DUMP_DIR; with LIVE_BACKUP=yes also running VMs
+# (virsh backup-begin, pull-mode via NBD; block devices are skipped).
+# DOMAINS (empty = all VMs) applies to the XML export and the image dumps.
+# Both directories are picked up by the backup container
+# (VM_CONFIG_DIR / VM_BACKUP_DIR).
 set -eu
 
 CONF_DIR=${CONF_DIR:-/srv/vm-backups/libvirt-config}
 DUMP_DIR=${DUMP_DIR:-/srv/vzdump}
 DUMP_IMAGES=${DUMP_IMAGES:-no}
+LIVE_BACKUP=${LIVE_BACKUP:-no}
 DOMAINS=${DOMAINS:-}
 
 mkdir -p "$CONF_DIR/pools" "$CONF_DIR/nvram" "$DUMP_DIR"
@@ -55,8 +59,37 @@ if command -v vgs >/dev/null 2>&1; then
   vgcfgbackup -f "$CONF_DIR/lvm/vgcfg-%s.backup" >/dev/null 2>&1 || true
 fi
 
+# Live-Dump einer laufenden VM per virsh backup-begin (Pull-Mode): libvirt
+# stellt jede Disk per NBD bereit, qemu-img konvertiert sie nach qcow2.
+# Block-Geraete (LVs/Passthrough-Disks) werden uebersprungen - sie sind
+# entweder anderweitig gesichert (z. B. HDD) oder bewusst nicht dumpbar
+# (z. B. Storj-Nodes).
+dump_running_vm() {
+  d=$1
+  echo "live-dumping running vm: $d"
+  nbd_list=$(virsh backup-begin "$d" 2>/dev/null) || {
+    echo "  backup-begin fehlgeschlagen fuer $d, ueberspringe"
+    return 0
+  }
+  for url in $(echo "$nbd_list" | grep -o 'tcp://[^ ]*'); do
+    port=$(echo "$url" | sed 's|tcp://[^:]*:\([0-9]*\)/.*|\1|')
+    name=${url##*/}
+    if ! virsh domblklist "$d" --details | awk -v t="$name" '$1 == "file" && $3 == t { found = 1 } END { exit !found }'; then
+      echo "  skip $name (Block-Geraet/Passthrough)"
+      continue
+    fi
+    echo "  dumping $name via NBD (localhost:$port)"
+    qemu-img convert -p -f raw -O qcow2 "nbd:localhost:${port}:exportname=${name}" "$DUMP_DIR/${d}-${name}.qcow2" ||
+      echo "  qemu-img convert fehlgeschlagen fuer $name"
+  done
+  virsh backup-end "$d" >/dev/null 2>&1 || true
+}
+
 if [ "$DUMP_IMAGES" = "yes" ]; then
-  for d in $(virsh list --all --name); do
+  # DOMAINS gilt fuer XML-Export und Image-Dump gleichermassen
+  dump_targets="$DOMAINS"
+  [ -n "$dump_targets" ] || dump_targets=$(virsh list --all --name)
+  for d in $dump_targets; do
     state=$(virsh domstate "$d")
     if [ "$state" = "shut off" ]; then
       echo "dumping images of stopped vm: $d"
@@ -64,8 +97,10 @@ if [ "$DUMP_IMAGES" = "yes" ]; then
         [ -f "$disk" ] || continue
         qemu-img convert -O qcow2 "$disk" "$DUMP_DIR/${d}-$(basename "$disk").qcow2"
       done
+    elif [ "$LIVE_BACKUP" = "yes" ]; then
+      dump_running_vm "$d"
     else
-      echo "skip $d (running: shutdown oder 'virsh backup-begin' verwenden)"
+      echo "skip $d (running: LIVE_BACKUP=yes fuer Live-Dump oder VM stoppen)"
     fi
   done
 fi

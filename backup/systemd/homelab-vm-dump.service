@@ -10,9 +10,12 @@ Type=oneshot
 Environment=CONF_DIR=/srv/vm-backups/libvirt-config
 Environment=DUMP_DIR=/srv/vzdump
 Environment=DUMP_IMAGES=yes
-# DOMAINS: VMs, deren Root-Disks gedumpt werden sollen (leer = nur XML/Pool/
-# NVRAM/LVM-Export). Namen an die eigenen VMs anpassen. DUMP_DIR sollte auf
-# einer eigenen LV liegen, NICHT auf der Backup-HDD (die haengt per
-# Passthrough in der Backup-VM).
+# Live-Dumps laufender VMs per virsh backup-begin (Pull-Mode via NBD);
+# Block-Geraete (LVs/Passthrough) werden dabei uebersprungen.
+Environment=LIVE_BACKUP=yes
+# DOMAINS: VMs, deren Root-Disks gedumpt werden sollen (leer = alle VMs;
+# gilt fuer XML-Export und Image-Dump). Namen an die eigenen VMs anpassen.
+# DUMP_DIR sollte auf einer eigenen LV liegen, NICHT auf der Backup-HDD (die
+# haengt per Passthrough in der Backup-VM).
 Environment=DOMAINS=monitor-vm gpu-vm storj-vm
 ExecStart=/srv/homelab/backup/scripts/libvirt-vm-backup.sh

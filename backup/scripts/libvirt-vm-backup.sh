@@ -45,6 +45,16 @@ done
 
 cp -a /etc/libvirt/qemu "$CONF_DIR/etc-libvirt-qemu" 2>/dev/null || true
 
+# LVM-Metadaten + Storage-Topologie (Schicht 3 des Host-Backups):
+# vgcfgrestore braucht die vgcfg-Backups, um VG/LV-Layouts wiederherzustellen.
+if command -v vgs >/dev/null 2>&1; then
+  mkdir -p "$CONF_DIR/lvm"
+  vgs > "$CONF_DIR/lvm/vgs.txt" 2>/dev/null || true
+  lvs > "$CONF_DIR/lvm/lvs.txt" 2>/dev/null || true
+  pvs > "$CONF_DIR/lvm/pvs.txt" 2>/dev/null || true
+  vgcfgbackup -f "$CONF_DIR/lvm/vgcfg-%s.backup" >/dev/null 2>&1 || true
+fi
+
 if [ "$DUMP_IMAGES" = "yes" ]; then
   for d in $(virsh list --all --name); do
     state=$(virsh domstate "$d")

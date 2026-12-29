@@ -1,0 +1,3 @@
+# Traefik: nicht mit ins Backup
+proc-run/
+tmp/

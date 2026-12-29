@@ -10,7 +10,7 @@ services:
     environment:
       RESTIC_REPOSITORY_GDRIVE: "rclone:${RCLONE_REMOTE:-gdrive}:${RCLONE_PATH:-homelab-backups}"
       RESTIC_PASSWORD_FILE: /run/secrets/restic_password
-      RCLONE_CONFIG: /config/rclone/rclone.conf
+      RCLONE_CONFIG: /config/rclone.conf
       RESTIC_CACHE_DIR: /cache
       S3_LOCAL_REPO: /data/s3-repo
       S3_RCLONE_REMOTE: "${S3_RCLONE_REMOTE:-hetzner}"
@@ -31,7 +31,7 @@ services:
       KEEP_MONTHLY: "${KEEP_MONTHLY:-12}"
       KEEP_YEARLY: "${KEEP_YEARLY:-3}"
     volumes:
-      - ./config/rclone:/config/rclone:ro
+      - ./config/rclone.conf:/config/rclone.conf:ro
       - ./config/excludes:/config/excludes:ro
       - ./scripts:/scripts:ro
       - ./config/restic-password:/run/secrets/restic_password:ro

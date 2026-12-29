@@ -1,0 +1,46 @@
+# AGENTS.md
+
+Ops-Repo für ein Homelab: POSIX-sh-Skripte, ein Ansible-Playbook, systemd-Units, Docker Compose. **Kein Anwendungscode, kein CI, keine Tests, kein Lint, kein Build.** Details stehen in `backup/README.md` und `ansible/README.md`.
+
+## Drei Ausführungsumgebungen — nicht verwechseln
+
+- **Backup-Container** (Alpine, Basis `restic/restic:0.17.3`): die meisten `backup/scripts/*.sh`. Skripte sind nach `/scripts` bind-gemountet → edits wirken ohne Rebuild. Aufruf: `cd backup && docker compose run --rm backup /scripts/<name>.sh`.
+- **KVM/libvirt-Host**: `backup/scripts/libvirt-vm-backup.sh`, `backup/scripts/create-vm-from-base.sh`, `backup/monitoring/qcow2-metrics.sh` (brauchen `virsh`/`qemu-img` — im Container nicht vorhanden).
+- **Backup-Host (Ansible)**: `ansible/site.yml` sammelt VM-Configs per SSH als root nach `/srv/vm-backups/ansible/<vm>`.
+
+## Änderungen verifizieren (manuell, da kein CI)
+
+```sh
+for f in backup/scripts/*.sh backup/monitoring/*.sh; do sh -n "$f"; done
+(cd backup && docker compose config >/dev/null)
+(cd ansible && ansible-playbook --syntax-check -i inventory.ini.example site.yml)
+```
+
+shellcheck ist im Repo nicht konfiguriert.
+
+## Shell-/Ansible-Stil
+
+- Alle Skripte sind `#!/bin/sh` (BusyBox/Alpine) — **keine Bashismen** (Arrays, `[[ ]]`, `local` in Bash-Form usw.).
+- `$extra` (backup.sh) und `$S3_LOCK_FLAGS` sind **absichtlich** unquoted (Word-Splitting, im Code kommentiert) — nicht "reparieren".
+- `failed_when: false` bei den `/etc`-Syncs in `site.yml` ist Absicht: nicht jede VM hat alle Pfade.
+
+## Design-Zwänge — nicht brechen
+
+- Hetzner S3 hat Object Lock COMPLIANCE: auf dem S3-Repo **niemals clientseitig prune/forget/löschen**; das lokale Repo (`S3_LOCAL_REPO`) wächst append-only. `prune.sh` darf nur das GDrive-Repo anfassen.
+- restic schreibt nie direkt ins S3-Bucket (legt/löscht Lock-Dateien) → Umweg lokales Repo + `rclone copy` mit Object-Lock-Headern (siehe Kommentare in `lib.sh`).
+- rclone ≥ 1.75 ist für Object Lock nötig; das Dockerfile ersetzt das alte Alpine-rclone bewusst durch ein statisches Binary (gepinnt: 1.76.1).
+- Nextcloud läuft **ausschließlich** über das fertige AIO-Borg-Repo (`/data/aio-borg`) — keinen separaten NC-Dump/Mount wieder einführen. Copy nur ohne `aio-lockfile`.
+- Timing-Kette einhalten: AIO-Backup < 02:00 → libvirt-Export-Cron 02:00 → Ansible-Timer 02:30 → `homelab-backup.timer` 03:00 → Maintenance So 04:00. Exporte müssen vor `backup.sh` fertig sein.
+- Golden-Image-Regeln: Basis-Image nie verändern (neue Version = neue Datei `…-vN.qcow2`), max. 2 Ebenen (Base + Overlay), App-Daten immer auf separater Disk ohne Backing-File.
+- systemd-Units hardcoden `/srv/homelab` — bei Umzug Pfade anpassen (sed-Befehle in den READMEs).
+
+## Secrets / Git-Hygiene
+
+- Nur `.example`-Templates committen. Echte Dateien gehören nicht ins Repo: `backup/.env`, `backup/config/rclone.conf`, `backup/config/restic-password`, `ansible/inventory.ini`, `ansible/host_vars/*.yml`, `ansible/ansible.cfg` (interne IPs, DB-Passwörter, Tokens). Abgesichert durch `backup/.gitignore` bzw. `ansible/.gitignore` — vor Commits trotzdem `git status` prüfen.
+- Compose mountet `./config/rclone.conf` read-only nach `/config/rclone.conf` (`RCLONE_CONFIG`); ohne die echte Datei schlägt schon `lib.sh` mit "RCLONE_CONFIG missing" fehl.
+- Ohne `config/restic-password` ist kein Restore möglich — Datei nie anfassen/löschen.
+
+## Konventionen
+
+- Doku, Kommentare und Commit-Messages auf Deutsch; Commits imperativ ("Entferne …"). Branches bisher `vibe/<topic>`, Merge per PR nach `main`.
+- UID/GID-Erhalt: Exporte laufen als root mit `rsync -a`; Restore mit `tar --numeric-owner -p` bzw. restic als root.

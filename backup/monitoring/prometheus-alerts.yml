@@ -11,7 +11,7 @@ groups:
           severity: critical
         annotations:
           summary: "Backup älter als 24 h"
-          description: "Der letzte erfolgreiche restic-Backup-Lauf liegt mehr als 24 h zurück (Timer gebrochen, rclone-Token abgelaufen oder Volume voll?)."
+          description: "Der letzte erfolgreiche Backup-Lauf (GDrive, S3-restic-Kopie und Nextcloud-Borg-Kopie) liegt mehr als 24 h zurück (Timer gebrochen, rclone-Token/S3-Key abgelaufen oder Volume voll?)."
 
       - alert: BackupNeverRan
         expr: absent(backup_last_success_timestamp_seconds)
@@ -21,24 +21,6 @@ groups:
         annotations:
           summary: "Keine Backup-Metrik vorhanden"
           description: "homelab-backup.service hat noch keinen Metrik-Punkt geschrieben - prüfen, ob der Timer aktiv ist."
-
-      - alert: HddCopyTooOld
-        expr: time() - hdd_copy_last_success_timestamp_seconds > 8*86400
-        for: 1h
-        labels:
-          severity: warning
-        annotations:
-          summary: "HDD-Zweitkopie älter als 8 Tage"
-          description: "restic copy auf die HDD läuft wöchentlich (So 05:00) - NFS-Mount der Storj-VM prüfen oder Copy-Lauf manuell starten."
-
-      - alert: HddCopyNeverRan
-        expr: absent(hdd_copy_last_success_timestamp_seconds)
-        for: 1h
-        labels:
-          severity: warning
-        annotations:
-          summary: "Keine HDD-Copy-Metrik vorhanden"
-          description: "homelab-backup-copy.service hat noch nichts geschrieben - Timer installiert und NFS-Mount aktiv?"
 
       - alert: HostPoolFillingUp
         expr: |

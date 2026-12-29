@@ -5,12 +5,25 @@ remote=${RCLONE_REMOTE:-gdrive}
 log "checking rclone remote '$remote'"
 rclone lsd "$remote:" --max-depth 1 >/dev/null || die "rclone remote '$remote' not reachable (check config/rclone.conf and token)"
 
-if restic snapshots >/dev/null 2>&1; then
-  log "restic repository already initialized"
+s3remote=${S3_RCLONE_REMOTE:-hetzner}
+log "checking rclone remote '$s3remote'"
+rclone lsd "$s3remote:" --max-depth 1 >/dev/null || die "rclone remote '$s3remote' not reachable (check config/rclone.conf and S3 credentials)"
+
+if restic -r "$GDRIVE_REPO" snapshots >/dev/null 2>&1; then
+  log "GDrive restic repository already initialized"
 else
-  log "initializing restic repository at $RESTIC_REPOSITORY"
-  restic init
+  log "initializing GDrive restic repository at $GDRIVE_REPO"
+  restic -r "$GDRIVE_REPO" init
 fi
 
-restic snapshots --compact || true
+mkdir -p "$S3_LOCAL_REPO"
+if [ -f "$S3_LOCAL_REPO/config" ]; then
+  log "local S3 restic repository already initialized at $S3_LOCAL_REPO"
+else
+  log "initializing local S3 restic repository at $S3_LOCAL_REPO"
+  restic -r "$S3_LOCAL_REPO" init
+fi
+
+restic -r "$GDRIVE_REPO" snapshots --compact || true
+restic -r "$S3_LOCAL_REPO" snapshots --compact || true
 log "init OK"

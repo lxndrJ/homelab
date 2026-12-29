@@ -1,5 +1,5 @@
 [Unit]
-Description=Homelab backup (restic -> Google Drive, client-side encrypted)
+Description=Homelab backup (Immich -> Google Drive, Nextcloud/VMs -> Hetzner S3)
 Requires=docker.service
 After=docker.service
 

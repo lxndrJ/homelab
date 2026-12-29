@@ -13,6 +13,10 @@ Environment=DUMP_IMAGES=yes
 # Live-Dumps laufender VMs per virsh backup-begin (Pull-Mode via NBD);
 # Block-Geraete (LVs/Passthrough) werden dabei uebersprungen.
 Environment=LIVE_BACKUP=yes
+# FS-konsistente Live-Dumps: Gast-I/O wird fuer Sekunden eingefroren
+# (qemu-guest-agent noetig; ohne Agent faellt der Dump auf crash-consistent
+# zurueck, Abbruch erfolgt nicht).
+Environment=FREEZE=yes
 # DOMAINS: VMs, deren Root-Disks gedumpt werden sollen (leer = alle VMs;
 # gilt fuer XML-Export und Image-Dump). Namen an die eigenen VMs anpassen.
 # DUMP_DIR sollte auf einer eigenen LV liegen, NICHT auf der Backup-HDD (die

@@ -1,5 +1,5 @@
 [Unit]
-Description=Homelab backup maintenance (prune + integrity check)
+Description=Homelab backup maintenance (GDrive prune + integrity checks)
 Requires=docker.service
 After=docker.service
 

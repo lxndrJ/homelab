@@ -1,0 +1,18 @@
+[Unit]
+Description=Homelab VM-Config-Export + Image-Dumps (KVM-Host, vor dem Backup-Lauf)
+Requires=libvirtd.service
+After=libvirtd.service
+
+[Service]
+Type=oneshot
+# Pfade bei Umzug anpassen (WorkingDirectory-Praefix /srv/homelab wie in den
+# anderen Units per sed aenderbar).
+Environment=CONF_DIR=/srv/vm-backups/libvirt-config
+Environment=DUMP_DIR=/srv/vzdump
+Environment=DUMP_IMAGES=yes
+# DOMAINS: VMs, deren Root-Disks gedumpt werden sollen (leer = nur XML/Pool/
+# NVRAM/LVM-Export). Namen an die eigenen VMs anpassen. DUMP_DIR sollte auf
+# einer eigenen LV liegen, NICHT auf der Backup-HDD (die haengt per
+# Passthrough in der Backup-VM).
+Environment=DOMAINS=monitor-vm gpu-vm storj-vm
+ExecStart=/srv/homelab/backup/scripts/libvirt-vm-backup.sh

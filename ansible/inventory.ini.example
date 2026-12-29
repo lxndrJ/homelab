@@ -1,8 +1,16 @@
-# Proxmox-VMs, deren Config exportiert wird (Ansible läuft auf dem Backup-Host)
+# KVM-/Proxmox-VMs, deren Config exportiert wird (Ansible läuft auf dem Backup-Host)
 # Echte Datei als inventory.ini anlegen und NICHT committen (interne IPs).
 [pve_vms]
-dns-vm      ansible_host=192.168.1.10 ansible_user=root
-docker-vm   ansible_host=192.168.1.20 ansible_user=root
+monitor-vm   ansible_host=192.168.1.11 ansible_user=root
+storj-vm     ansible_host=192.168.1.12 ansible_user=root
+gpu-vm       ansible_host=192.168.1.13 ansible_user=root
+
+# Der KVM-Host selbst (Schicht 2 des Host-Backups): die Backup-VM exportiert
+# per SSH auch dessen /etc, Pakete, systemd-Units und cron.d.
+# Der Host sichert sich damit selbst in die VM, aus der sein Backup läuft -
+# unkritisch, weil der Export nur SSH-Lesezugriff braucht.
+[kvm_host]
+kvm-host     ansible_host=192.168.1.1 ansible_user=root
 
 [pve_vms:vars]
 export_root=/srv/vm-backups/ansible

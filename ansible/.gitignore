@@ -1,0 +1,5 @@
+# Echte Config enthält interne IPs/Secrets — nur .example-Templates committen
+ansible.cfg
+inventory.ini
+host_vars/*
+!host_vars/*.example

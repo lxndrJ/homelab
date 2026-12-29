@@ -1,9 +1,17 @@
 # KVM-/Proxmox-VMs, deren Config exportiert wird (Ansible läuft auf dem Backup-Host)
 # Echte Datei als inventory.ini anlegen und NICHT committen (interne IPs).
+#
+# Empfohlen: eigener Export-User statt root ( ansible_user=export
+# + passwordless sudo auf den VMs, siehe README "Setup"). root bleibt als
+# schnellste Variante dokumentiert, gibt dem Backup-Host aber Vollzugriff
+# auf jede VM.
 [pve_vms]
 monitor-vm   ansible_host=192.168.1.11 ansible_user=root
 storj-vm     ansible_host=192.168.1.12 ansible_user=root
 gpu-vm       ansible_host=192.168.1.13 ansible_user=root
+
+# Nicht-root-Variante (site.yml nutzt become: true, braucht also sudo):
+# monitor-vm   ansible_host=192.168.1.11 ansible_user=export ansible_become=true ansible_become_method=sudo
 
 # Der KVM-Host selbst (Schicht 2 des Host-Backups): die Backup-VM exportiert
 # per SSH auch dessen /etc, Pakete, systemd-Units und cron.d.

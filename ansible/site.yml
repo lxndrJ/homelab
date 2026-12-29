@@ -6,6 +6,14 @@
     export_root: /srv/vm-backups/ansible
     export_dir: "{{ export_root }}/{{ inventory_hostname }}"
   tasks:
+    - name: Export-Root anlegen (nur root lesbar — Exporte enthalten Secrets)
+      become: true
+      delegate_to: localhost
+      ansible.builtin.file:
+        path: "{{ export_root }}"
+        state: directory
+        mode: "0700"
+
     - name: Export-Verzeichnisse anlegen
       become: true
       delegate_to: localhost

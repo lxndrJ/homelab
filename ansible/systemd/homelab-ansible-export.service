@@ -7,3 +7,6 @@ After=network-online.target
 Type=oneshot
 WorkingDirectory=/srv/homelab/ansible
 ExecStart=/usr/bin/ansible-playbook site.yml
+# Export-Frische als Prometheus-Metrik (node_exporter textfile collector) -
+# ohne sie faellt ein still fehlgeschlagener Config-Export nicht auf.
+ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "ansible_export_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-ansible-export.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-ansible-export.prom'

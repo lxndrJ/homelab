@@ -24,9 +24,19 @@ sudo mkdir -p /srv/vm-backups && sudo chmod 700 /srv/vm-backups
 # SSH-Key des Backup-Hosts auf alle VMs verteilen (einmalig)
 ssh-copy-id root@<vm>
 
+# known_hosts erzeugen (host_key_checking=True in ansible.cfg):
+for ip in $(grep -oE 'ansible_host=[0-9.]+' inventory.ini | cut -d= -f2); do
+  ssh-keyscan -H "$ip"
+done > known_hosts
+chmod 600 known_hosts
+
 # Testlauf
 ansible-playbook site.yml
 ```
+
+- `known_hosts` ist gitignored (hostspezifisch). Ändert sich ein Host-Key (VM neu aufgebaut), bricht der Export mit einem Host-Key-Fehler ab → Zeile für den Host neu einscannen (`ssh-keyscan -H <ip>`) und `known_hosts` ersetzen. Das ist gewollt: ohne Prüfung wäre der Root-SSH-Zugriff auf alle VMs MITM-anfällig.
+- **Benutzer:** Die Vorlage nutzt `ansible_user=root` (einfachste Variante). Empfohlen ist ein eigener Export-User mit passwordless sudo (`ansible_user=export ansible_become=true ansible_become_method=sudo`, siehe Kommentar in `inventory.ini.example`) — der Backup-Host braucht dann kein Root-SSH auf jede VM. `site.yml` arbeitet bereits mit `become: true`.
+- `/srv/vm-backups` wird von `site.yml` zusätzlich mit `mode: 0700` angelegt/geprüft, damit die Klartext-Exporte nicht versehentlich world-readable sind.
 
 ## Zeitplan
 
@@ -38,6 +48,8 @@ sudo sed -i 's|/srv/homelab/ansible|/PFAD/ZU/homelab/ansible|' /etc/systemd/syst
 sudo systemctl daemon-reload
 sudo systemctl enable --now homelab-ansible-export.timer
 ```
+
+Die Unit schreibt nach einem erfolgreichen Lauf `ansible_export_last_success_timestamp_seconds` in den node_exporter-textfile-Collector; die Alerts `AnsibleExportTooOld`/`AnsibleExportNeverRan` (siehe `../backup/monitoring/prometheus-alerts.yml`) melden einen still ausgefallenen Export.
 
 ## KVM-Host selbst als Managed Node (Schicht 2 des Host-Backups)
 

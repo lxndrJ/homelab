@@ -1,0 +1,7 @@
+# Echte Config enthält interne IPs/Secrets — nur .example-Templates committen
+ansible.cfg
+inventory.ini
+# ssh-keyscan-Ausgabe der echten VMs (gehasht, aber hostspezifisch)
+known_hosts
+host_vars/*
+!host_vars/*.example

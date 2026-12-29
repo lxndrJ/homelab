@@ -41,3 +41,63 @@ groups:
         annotations:
           summary: "Images-Pool zu 90 % voll"
           description: "VMs können bei vollem Pool einfrieren (I/O error). Sofort Platz schaffen."
+
+      # --- Vorstufen des Backup-Laufs (VM-Dump 02:00, Ansible-Export 02:30) ---
+      # Beide liefern nur "optionale" restic-Tags: ohne diese Metriken bleibt ein
+      # stiller Ausfall unsichtbar, bis ein Restore die VM-Configs vermisst.
+
+      - alert: VmDumpTooOld
+        expr: time() - vm_dump_last_success_timestamp_seconds > 90000
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "VM-Dump/Config-Export älter als 25 h"
+          description: "homelab-vm-dump.timer ist nicht erfolgreich gelaufen (libvirtd down, DUMP_DIR voll, backup-begin/NBD-Fehler?). VM-XMLs, LVM-Metadaten und Image-Dumps fehlen im heutigen Backup."
+
+      - alert: VmDumpNeverRan
+        expr: absent(vm_dump_last_success_timestamp_seconds)
+        for: 26h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Keine VM-Dump-Metrik vorhanden"
+          description: "homelab-vm-dump.service hat noch nie eine Metrik geschrieben - Timer auf dem KVM-Host aktiv? node_exporter textfile-Dir korrekt?"
+
+      - alert: AnsibleExportTooOld
+        expr: time() - ansible_export_last_success_timestamp_seconds > 90000
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Ansible-Config-Export älter als 25 h"
+          description: "homelab-ansible-export.timer ist nicht erfolgreich gelaufen (SSH/host_key_checking, VM offline?). Die VM-Configs im Backup sind veraltet."
+
+      - alert: AnsibleExportNeverRan
+        expr: absent(ansible_export_last_success_timestamp_seconds)
+        for: 26h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Keine Ansible-Export-Metrik vorhanden"
+          description: "homelab-ansible-export.service hat noch nie eine Metrik geschrieben - Timer aktiv?"
+
+      # --- Maintenance (prune + check, sonntags 04:00) ---
+
+      - alert: BackupMaintenanceTooOld
+        expr: time() - backup_maintenance_last_success_timestamp_seconds > 691200
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Backup-Maintenance älter als 8 Tage"
+          description: "prune.sh/check.sh sind seit über einer Woche nicht erfolgreich gelaufen - Repo-Integrität wird nicht mehr geprüft (restic check) und das GDrive-Repo wächst unkontrolliert."
+
+      - alert: BackupMaintenanceNeverRan
+        expr: absent(backup_maintenance_last_success_timestamp_seconds)
+        for: 8d
+        labels:
+          severity: warning
+        annotations:
+          summary: "Keine Maintenance-Metrik vorhanden"
+          description: "homelab-backup-maintenance.service hat noch nie eine Metrik geschrieben - Timer aktiv?"

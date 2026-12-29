@@ -1,0 +1,14 @@
+# Beispiel-Host-Var für den KVM-Host selbst (Gruppe kvm_host, Schicht 2).
+# Echte Datei als host_vars/<host>.yml anlegen und NICHT committen.
+#
+# site.yml sammelt bereits /etc/fstab, hosts, network/netplan, eigene
+# systemd-Units, cron.d und die Paketliste. Zusätzlich relevant für einen
+# Host-Rebuild:
+
+config_dirs:
+  # NFS-Exports (Shares fuer die Backup-VM: vm-config + vzdump)
+  - /etc/exports
+  # LVM-Config inkl. /etc/lvm/backup (vgcfgrestore-Quellen)
+  - /etc/lvm
+
+compose_dirs: []

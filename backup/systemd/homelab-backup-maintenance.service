@@ -8,3 +8,7 @@ Type=oneshot
 WorkingDirectory=/srv/homelab/backup
 ExecStart=/usr/bin/docker compose run --rm backup /scripts/prune.sh
 ExecStart=/usr/bin/docker compose run --rm backup /scripts/check.sh
+# Maintenance-Frische als Prometheus-Metrik (node_exporter textfile collector):
+# ein still ausbleibendes prune/check (Repo-Korruption bleibt unentdeckt)
+# wird so sichtbar.
+ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "backup_maintenance_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-backup-maintenance.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-backup-maintenance.prom'

@@ -39,6 +39,10 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now homelab-ansible-export.timer
 ```
 
+## KVM-Host selbst als Managed Node (Schicht 2 des Host-Backups)
+
+Der Hypervisor steht als Gruppe `kvm_host` in der Inventory (siehe `inventory.ini.example`); `site.yml` läuft mit `hosts: pve_vms:kvm_host` auch gegen ihn. So landen Paketliste, `/etc`, systemd-Units und cron.d des Hosts im selben Export wie die der VMs. Per `host_vars/kvm-host.yml` (Vorlage: `host_vars/kvm-host.yml.example`) zusätzlich `/etc/exports` (NFS-Shares für die Backup-VM) und `/etc/lvm` einsammeln — dort liegen die `vgcfgbackup`-Backups, die `vgcfgrestore` für einen Host-Rebuild braucht.
+
 ## Hinweise
 
 - **Secrets:** Exporte können `.env`-Dateien und Passwörter enthalten. `inventory.ini`, `host_vars/*` und der Export unter `/srv/vm-backups` sind Klartext — Verzeichnis mit `chmod 700`, und echte Inventory/Host-Var-Dateien nicht committen (nur die `.example`-Templates).

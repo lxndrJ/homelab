@@ -30,7 +30,7 @@ shellcheck ist im Repo nicht konfiguriert.
 - restic schreibt nie direkt ins S3-Bucket (legt/löscht Lock-Dateien) → Umweg lokales Repo + `rclone copy` mit Object-Lock-Headern (siehe Kommentare in `lib.sh`).
 - rclone ≥ 1.75 ist für Object Lock nötig; das Dockerfile ersetzt das alte Alpine-rclone bewusst durch ein statisches Binary (gepinnt: 1.76.1).
 - Nextcloud läuft **ausschließlich** über das fertige AIO-Borg-Repo (`/data/aio-borg`) — keinen separaten NC-Dump/Mount wieder einführen. Copy nur ohne `aio-lockfile`.
-- Timing-Kette einhalten: AIO-Backup < 02:00 → libvirt-Export-Cron 02:00 → Ansible-Timer 02:30 → `homelab-backup.timer` 03:00 → Maintenance So 04:00. Exporte müssen vor `backup.sh` fertig sein.
+- Timing-Kette einhalten: AIO-Backup < 02:00 → VM-Dump + libvirt/LVM-Export (`homelab-vm-dump.timer`, KVM-Host) 02:00 → Ansible-Timer 02:30 → `homelab-backup.timer` 03:00 → Maintenance So 04:00. Exporte müssen vor `backup.sh` fertig sein.
 - Golden-Image-Regeln: Basis-Image nie verändern (neue Version = neue Datei `…-vN.qcow2`), max. 2 Ebenen (Base + Overlay), App-Daten immer auf separater Disk ohne Backing-File.
 - systemd-Units hardcoden `/srv/homelab` — bei Umzug Pfade anpassen (sed-Befehle in den READMEs).
 

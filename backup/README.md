@@ -254,6 +254,18 @@ docker exec -i immich_postgres psql -U postgres < $RESTORE_DIR/data/staging/dump
 
 **Nextcloud wiederherstellen:** Borg-Repo von S3 zurückkopieren (siehe Abschnitt "Nextcloud AIO") und Restore über die AIO-Oberfläche durchführen.
 
+### STRATO-VPS: Recovery über DB-Dumps (Entscheidung 30.12.2026)
+
+Für den STRATO-VPS (Webserver/Docker) ist keine Disk-Image-Sicherung vorgesehen. Recovery-Grundlage sind die extern kopierten DB-Dumps:
+
+- **Ghost:** MySQL-Dump aus `offenba/backup` plus `ghost-content/`
+- **Umami:** separater Postgres-Dump, ergänzend zu `offenba/backup`
+- **Stack-Neubau:** zusätzlich Docker Compose und `.env`; die echte `.env` wird nicht ins Repo committed
+
+Die Dumps und Konfigurationsdateien werden per rclone in den separaten Bucket `homelab-vps`, Präfix `strato/`, kopiert. Geplant sind Object Lock COMPLIANCE (mindestens 30 Tage), ein Backup-Key nur für Upload/Lesen sowie Bucket-Management mit separatem Admin-Zugang und domain-unabhängiger 2FA.
+
+Recovery auf einem neu installierten VPS: Docker/Compose bereitstellen, Ghost- und Umami-Dumps einspielen und Ghost-Content wiederherstellen. Der externe Copy-Job, die finalen Bucket-Einstellungen und ein dokumentierter Restore-Test sind noch offen.
+
 ## Konfiguration
 
 | Datei | Zweck |

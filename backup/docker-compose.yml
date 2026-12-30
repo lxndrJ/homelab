@@ -23,6 +23,12 @@ services:
       RCLONE_BWLIMIT: "${RCLONE_BWLIMIT:-}"
       TZ: "${TZ:-Europe/Berlin}"
       PAPERLESS_EXPORT_DIR: "${PAPERLESS_EXPORT_DIR:-}"
+      VPS_STRATO_SSH: "${VPS_STRATO_SSH:-}"
+      VPS_STRATO_STACK_DIR: "${VPS_STRATO_STACK_DIR:-/opt/zuendgeist}"
+      VPS_STRATO_SYNC_PATHS: "${VPS_STRATO_SYNC_PATHS:-offenba/backup ghost-content compose.yml .env}"
+      VPS_UMAMI_DB_CONTAINER: "${VPS_UMAMI_DB_CONTAINER:-}"
+      VPS_UMAMI_DB_USER: "${VPS_UMAMI_DB_USER:-umami}"
+      VPS_S3_PATH: "${VPS_S3_PATH:-homelab-vps/strato}"
       KEEP_DAILY: "${KEEP_DAILY:-7}"
       KEEP_WEEKLY: "${KEEP_WEEKLY:-4}"
       KEEP_MONTHLY: "${KEEP_MONTHLY:-12}"
@@ -42,6 +48,8 @@ services:
       - ${VM_CONFIG_DIR:-/srv/vm-backups}:/data/vm-config:ro
       - ${VM_BACKUP_DIR:-/srv/vzdump}:/data/vms:ro
       - ${S3_STAGING_DIR:-/srv/backup-repos/s3}:/data/s3-repo
+      - ${VPS_STAGING_DIR:-/srv/vps-staging}:/data/vps-staging
+      - ./config/ssh-vps:/config/ssh-vps:ro
       - ${RESTORE_DIR:-/srv/restore}:/restore
       - restic-cache:/cache
 volumes:

@@ -4,7 +4,10 @@ FROM restic/restic:0.17.3
 # Statisches Binary, damit nicht die aeltere Alpine-Version verwendet wird.
 # Kein docker-cli mehr: Der Stack macht keine docker-exec-DB-Dumps, der
 # Container braucht weder Docker-Zugriff noch docker.sock.
-RUN apk add --no-cache ca-certificates tzdata \
+# openssh-client + rsync: nur fuer den VPS-Pull-Job (vps-backup.sh) - der
+# Backup-Host holt Dumps/Configs per SSH vom Strato-VPS; auf dem VPS selbst
+# liegen keine Backup-Credentials.
+RUN apk add --no-cache ca-certificates tzdata openssh-client rsync \
  && rm -f /usr/bin/rclone \
  && arch=$(uname -m) \
  && case "$arch" in \

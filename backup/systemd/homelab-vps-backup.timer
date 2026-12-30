@@ -1,0 +1,9 @@
+[Unit]
+Description=Tägl. VPS-Backup (03:30, nach dem Haupt-Backup-Lauf um 03:00)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

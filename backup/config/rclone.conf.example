@@ -22,3 +22,14 @@ object_lock_mode = COMPLIANCE
 object_lock_retain_until_date = 30d
 # Backup-Key nur upload/read; Loeschen und Bucket-Management mit separatem
 # Admin-Zugang (domain-unabhaengige 2FA) vornehmen.
+
+# Immich-Fotos: verschluesselte Direktkopie nach S3 (kein restic-Staging).
+# Der Ziel-Pfad steht hier in 'remote', die Skripte kopieren nur auf
+# 'immich-crypt:'. Beide Passwort-Werte mit 'rclone obscure <wert>'
+# verschleiern (oder per 'rclone config' anlegen) - im Passwort-Manager
+# sichern, ohne sie ist der Restore unmoeglich.
+[immich-crypt]
+type = crypt
+remote = hetzner:homelab-backups/immich
+password = YOUR_OBSCURED_PASSWORD
+password2 = YOUR_OBSCURED_SALT

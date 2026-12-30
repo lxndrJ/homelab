@@ -17,7 +17,28 @@ if [ -z "${RCLONE_CONFIG:-}" ] || [ ! -f "$RCLONE_CONFIG" ]; then
   die "RCLONE_CONFIG missing: ${RCLONE_CONFIG:-unset}"
 fi
 
-# Google Drive: restic direkt ueber rclone (kein Object Lock noetig)
+# Backup-Ziele: ALLE Quellen gehen auf alle aktivierten Ziele. Beide Ziele sind
+# per .env einzeln abschaltbar (BACKUP_TARGET_GDRIVE / BACKUP_TARGET_S3, z. B.
+# wenn das GDrive-Kontingent endet). Alles ausser "yes" bedeutet deaktiviert;
+# deaktivierte Ziele werden in allen Skripten uebersprungen und duerfen den
+# Lauf NICHT als Fehler markieren.
+normalize_switch() {
+  case "$1" in
+    yes|Yes|YES|y|1) echo yes ;;
+    *) echo no ;;
+  esac
+}
+GDRIVE_ENABLED=$(normalize_switch "${BACKUP_TARGET_GDRIVE:-yes}")
+S3_ENABLED=$(normalize_switch "${BACKUP_TARGET_S3:-yes}")
+
+require_backup_target() {
+  if [ "$GDRIVE_ENABLED" != "yes" ] && [ "$S3_ENABLED" != "yes" ]; then
+    die "kein Backup-Ziel aktiviert (BACKUP_TARGET_GDRIVE/BACKUP_TARGET_S3 in der .env)"
+  fi
+}
+
+# Google Drive: restic direkt ueber rclone (kein Object Lock noetig);
+# klassische restic-Retention per prune.sh (KEEP_*).
 GDRIVE_REPO="${RESTIC_REPOSITORY_GDRIVE:-rclone:${RCLONE_REMOTE:-gdrive}:${RCLONE_PATH:-homelab-backups}}"
 
 # Hetzner S3: restic-Repo lokal, danach rclone copy auf den Object-Lock-Bucket.
@@ -26,6 +47,8 @@ GDRIVE_REPO="${RESTIC_REPOSITORY_GDRIVE:-rclone:${RCLONE_REMOTE:-gdrive}:${RCLON
 S3_LOCAL_REPO="${S3_LOCAL_REPO:-/data/s3-repo}"
 S3_REMOTE="${S3_RCLONE_REMOTE:-hetzner}:${S3_RCLONE_PATH:-homelab-backups/restic}"
 AIO_BORG_REMOTE="${S3_RCLONE_REMOTE:-hetzner}:${AIO_BORG_S3_PATH:-homelab-backups/nextcloud-aio-borg}"
+# Borg-Repo zusaetzlich als Datei-Kopie nach GDrive (rclone copy wie beim S3-Weg)
+AIO_BORG_GDRIVE_REMOTE="${RCLONE_REMOTE:-gdrive}:${RCLONE_PATH:-homelab-backups}/nextcloud-aio-borg"
 S3_OBJECT_LOCK_DAYS="${S3_OBJECT_LOCK_DAYS:-30}"
 # Object-Lock-Header beim Upload (sorgt auch fuer Content-MD5).
 # Unquoted verwenden: S3_LOCK_FLAGS
@@ -41,8 +64,10 @@ if [ -n "${RCLONE_BWLIMIT:-}" ]; then
 fi
 
 restic_unlock() {
-  restic -r "$GDRIVE_REPO" unlock --remove-all >/dev/null 2>&1 || true
-  if [ -d "$S3_LOCAL_REPO" ]; then
+  if [ "$GDRIVE_ENABLED" = "yes" ]; then
+    restic -r "$GDRIVE_REPO" unlock --remove-all >/dev/null 2>&1 || true
+  fi
+  if [ "$S3_ENABLED" = "yes" ] && [ -d "$S3_LOCAL_REPO" ]; then
     restic -r "$S3_LOCAL_REPO" unlock --remove-all >/dev/null 2>&1 || true
   fi
 }

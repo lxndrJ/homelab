@@ -1,0 +1,5 @@
+# /etc/sudoers.d/export  (visudo -f /etc/sudoers.d/export, chmod 440)
+# Ansible-Export-User: site.yml braucht remote nur rsync per become
+# (synchronize-Modul). Kein voller sudo-Zugang!
+export ALL=(root) NOPASSWD: /usr/bin/rsync
+# Falls das Ziel rsync woanders liegt (command -v rsync), Pfad anpassen.

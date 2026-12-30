@@ -54,6 +54,13 @@ S3_OBJECT_LOCK_DAYS="${S3_OBJECT_LOCK_DAYS:-30}"
 # Unquoted verwenden: S3_LOCK_FLAGS
 S3_LOCK_FLAGS="--s3-object-lock-mode COMPLIANCE --s3-object-lock-retain-until-date ${S3_OBJECT_LOCK_DAYS}d"
 
+# Immich geht NICHT ueber das lokale restic-Repo nach S3: Fotos sind
+# vorkomprimiert (kein Dedup-Gewinn) und das Staging-Repo wuerde die HDD
+# mit einer zweiten Kopie belegen. Stattdessen direkter rclone copy mit
+# Verschluesselung ueber die crypt-Remote; der Zielpfad steckt in deren
+# Konfiguration ([immich-crypt] remote = hetzner:homelab-backups/immich).
+IMMICH_S3_CRYPT_DEST="${IMMICH_S3_CRYPT_REMOTE:-immich-crypt}:"
+
 # rclone-Robustheit: Connection-/IO-Timeouts und Retries, damit ein haengender
 # Remote-Aufruf (S3/GDrive) den Lauf nicht unbegrenzt blockiert. RCLONE_BWLIMIT
 # (z. B. "20M", leer = unlimitiert) schuetzt den Uplink im Backup-Fenster.
@@ -62,6 +69,16 @@ RCLONE_NET_FLAGS="--contimeout 30s --timeout 5m --retries 3 --low-level-retries 
 if [ -n "${RCLONE_BWLIMIT:-}" ]; then
   RCLONE_NET_FLAGS="$RCLONE_NET_FLAGS --bwlimit $RCLONE_BWLIMIT"
 fi
+
+# Frische-Check fuer App-erzeugte Dumps/Exporte (Immich-DB-Dumps,
+# Paperless-Export): Die Apps erzeugen ihre DB-Backups selbst, der Stack
+# kopiert nur Dateien. Rueckgabe 0 = mindestens eine Datei juenger als $2
+# Tage; 1 = Verzeichnis fehlt oder alles aelter. Der Aufrufer entscheidet
+# ueber note_failure (Busybox-find, Ganzzahl-Tage).
+dir_has_recent_file() {
+  [ -d "$1" ] || return 1
+  [ -n "$(find "$1" -type f -mtime -"$2" 2>/dev/null | head -n 1)" ]
+}
 
 restic_unlock() {
   if [ "$GDRIVE_ENABLED" = "yes" ]; then

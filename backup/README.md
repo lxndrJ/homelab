@@ -6,8 +6,11 @@ Sichert **alle Quellen** â **Immich** (Daten + DB-Dump), **Paperless, n8n, 
 
 ```
 Quellen (HDD + nextcloud-VM/Host)
-  ââ Immich, DB-Dumps, Paperless, n8n, Traefik, VM-Config, VM-Dumps
+  ââ Immich (inkl. eingebauter DB-Dumps in UPLOAD_LOCATION/backups)
   â    ââ restic ââ¶ rclone ââ¶ Google Drive (Retention per prune.sh)
+  â    ââ rclone crypt (Direktkopie, kein Staging) ââ¶ Hetzner S3 (Object Lock)
+  ââ Paperless-Export, Paperless, n8n, Traefik, VM-Config, VM-Dumps
+  â    ââ restic ââ¶ rclone ââ¶ Google Drive
   â    ââ restic (lokales Repo) ââ¶ rclone copy ââ¶ Hetzner S3 (Object Lock)
   ââ Nextcloud AIO Borg-Repo (HDD) ââ¶ rclone copy ââ¶ Hetzner S3 (Object Lock)
                                       ââ¶ rclone copy ââ¶ Google Drive
@@ -23,7 +26,7 @@ Quellen (HDD + nextcloud-VM/Host)
 
 - Docker + Docker Compose auf dem Host
 - `rclone` lokal (einmalig fÃ¼r Tokens/Keys)
-- Remotes in `config/rclone.conf` fÃ¼r **alle aktivierten Ziele**: `gdrive` und `hetzner` (siehe `config/rclone.conf.example`); bei `BACKUP_TARGET_GDRIVE=no` genÃ¼gt `hetzner`
+- Remotes in `config/rclone.conf` fÃ¼r **alle aktivierten Ziele**: `gdrive`, `hetzner` und `immich-crypt` (siehe `config/rclone.conf.example`); bei `BACKUP_TARGET_GDRIVE=no` genÃ¼gt `hetzner` + `immich-crypt`
 - Google-Konto mit ausreichendem Kontingent (nur bei aktiviertem GDrive-Ziel)
 - Hetzner-S3-Bucket mit Object Lock **bei Erstellung** und Retention **COMPLIANCE** (mind. 30 Tage fÃ¼r Hiscox CyberClear)
 - Separater S3-Admin-Zugang mit domain-unabhÃ¤ngiger 2FA fÃ¼r Bucket-Management
@@ -39,7 +42,7 @@ cp .env.example .env
 openssl rand -base64 32 > config/restic-password
 chmod 600 config/restic-password
 
-# config/rclone.conf mit Remotes "gdrive" und "hetzner" anlegen
+# config/rclone.conf mit Remotes "gdrive", "hetzner" und "immich-crypt" anlegen
 # (Vorlage: config/rclone.conf.example)
 chmod 600 config/rclone.conf
 
@@ -49,9 +52,19 @@ docker compose run --rm backup /scripts/init.sh
 
 `init.sh` prÃ¼ft nur die Remotes **aktiverter** Ziele, initialisiert das GDrive-restRepo und das lokale S3-restRepo. Der erste Backup-Lauf kopiert das lokale S3-Repo anschlieÃend nach Hetzner S3.
 
-**Sicherheit:** `.env`, `config/rclone.conf` und `config/restic-password` sind via `.gitignore` geschÃ¼tzt und dÃ¼rfen **niemals committed** werden. Ohne das restic-Passwort ist ein Restore unmÃ¶glich â Passwort im Passwort-Manager ablegen und getrennt vom Repo aufbewahren.
+**Sicherheit:** `.env`, `config/rclone.conf` (inklusive der crypt-PasswÃ¶rter) und `config/restic-password` sind via `.gitignore` geschÃ¼tzt und dÃ¼rfen **niemals committed** werden. Ohne restic-Passwort und crypt-PasswÃ¶rter ist ein Restore unmÃ¶glich â alles im Passwort-Manager ablegen und getrennt vom Repo aufbewahren.
 
-Hinweis: Der Container mountet `/var/run/docker.sock`, damit er per `docker exec` die DB-Dumps aus den Immich-/Paperless-DB-Containern ziehen kann. Auf einem dedizierten Backup-Host ist das Ã¼blich; alternativ die Dumps hostseitig erzeugen und nur `STAGING_DIR` mounten.
+**App-seitige DB-Backups** (der Stack selbst macht keine docker-exec-Dumps mehr, der Container braucht kein docker.sock):
+
+- **Immich:** Verwaltung â Einstellungen â **Database Dump Settings**: tÃ¤glich 02:00, **keep 30**. Die Dumps liegen in `UPLOAD_LOCATION/backups` und werden mit den Fotos gesichert; `backup.sh` prÃ¼ft ihre Frische (48 h).
+- **Paperless:** Host-Cron tÃ¤glich (z. B. 02:30, vor dem Backup um 03:00):
+
+```bash
+# /etc/cron.d/paperless-export
+30 2 * * * root docker exec <paperless-webserver> document_exporter -d -f /export >> /var/log/paperless-export.log 2>&1
+```
+
+Der Export-Ordner im Container wird per Volume auf `PAPERLESS_EXPORT_DIR` des Hosts gelegt; er enthÃ¤lt Dokumente, Thumbnails, Metadaten **und Datenbankinhalte** (API-Tokens ausgenommen, nach Import neu erzeugen).
 
 ## Betrieb
 
@@ -74,11 +87,11 @@ docker compose run --rm backup /scripts/check.sh
 
 ### Fehlerverhalten eines Laufs
 
-Einzelne Ziele sind voneinander entkoppelt: SchlÃ¤gt ein Ziel fehl (z. B. GDrive-Token abgelaufen, eine kritische Quelle fehlt, der S3-Copy bricht ab, das AIO-Borg-Repo fehlt oder ist gelockt), **werden die Ã¼brigen Ziele trotzdem gesichert**. Der Lauf endet danach mit Exit 1 und loggt `backup finished WITH FAILURES: <ziele>`. Konsequenz: `homelab-backup.service` gilt als fehlgeschlagen, die Frische-Metrik wird nicht geschrieben und `BackupTooOld` meldet sich â aber das S3-Offsite-Backup fÃ¤llt nicht wegen eines GDrive-Problems aus.
+Einzelne Ziele sind voneinander entkoppelt: SchlÃ¤gt ein Ziel fehl (z. B. GDrive-Token abgelaufen, eine kritische Quelle fehlt, der S3-Copy bricht ab, das AIO-Borg-Repo fehlt oder ist gelockt, der Immich-DB-Dump-Job oder der Paperless-Export-Cron ist still ausgefallen und die Frische-Checks schlagen an), **werden die Ã¼brigen Ziele trotzdem gesichert**. Der Lauf endet danach mit Exit 1 und loggt `backup finished WITH FAILURES: <ziele>`. Konsequenz: `homelab-backup.service` gilt als fehlgeschlagen, die Frische-Metrik wird nicht geschrieben und `BackupTooOld` meldet sich â aber das S3-Offsite-Backup fÃ¤llt nicht wegen eines GDrive-Problems aus.
 
 **Deaktivierte Ziele** (`BACK_TARGET`-Schalter auf `no`) sind kein Fehler: Sie werden still Ã¼bersprungen und tauchen auch nicht in `WITH FAILURES` auf.
 
-Nur Vorbedingungen, ohne die gar nichts geht, brechen sofort ab (`die`): fehlendes restic-Passwort, fehlende `rclone.conf`, kein aktiviertes Ziel, nicht initialisiertes lokales S3-Repo, unbekannte DB-Type.
+Nur Vorbedingungen, ohne die gar nichts geht, brechen sofort ab (`die`): fehlendes restic-Passwort, fehlende `rclone.conf`, kein aktiviertes Ziel, nicht initialisiertes lokales S3-Repo. Die Frische-Checks fÃ¼r App-erzeugte Dumps (Immich-DB-Dumps, Paperless-Export) laufen Ã¼ber `note_failure` (`immich-db-dump`, `paperless-export`): Ein zu alter oder fehlender Dump macht den Lauf fehlgeschlagen, ohne die Ã¼brigen Ziele zu blockieren.
 
 ### Automatisierung (systemd, auf dem Docker-Host)
 
@@ -201,13 +214,13 @@ Jede Stufe der Kette schreibt nach einem **erfolgreichen** Lauf via `ExecStartPo
 | `homelab-backup.service` | `backup_last_success_timestamp_seconds` | `BackupTooOld` (> 24 h), `BackupNeverRan` |
 | `homelab-backup-maintenance.service` | `backup_maintenance_last_success_timestamp_seconds` | `BackupMaintenanceTooOld` (> 8 Tage), `BackupMaintenanceNeverRan` |
 
-Die Backup-Metrik wird erst nach einem erfolgreichen Lauf **aller aktivierten Ziele** geschrieben (GDrive-Backup, S3-restic-Kopie und Nextcloud-Borg-Kopie, soweit eingeschaltet). Die Stufen-Metriken sind wichtig, weil `vm-config`/`vms` im Backup nur *optionale* Tags sind: Ohne sie bliebe ein ausgefallener VM-Dump oder Config-Export still, bis ein Restore die Daten vermisst. Alert: `time() - <metrik> > <schwelle>` (siehe `monitoring/prometheus-alerts.yml`).
+Die Backup-Metrik wird erst nach einem erfolgreichen Lauf **aller aktivierten Ziele** geschrieben (GDrive-Backup, S3-restic-Kopie und Nextcloud-Borg-Kopie, soweit eingeschaltet). `backup.sh` prÃ¼ft dabei auch die Frische der App-eigenen DB-Backups (Immich-DB-Dumps, Paperless-Export): Ist ein Dump Ã¤lter als 48 h oder fehlt er, gilt der Lauf als fehlgeschlagen â `BackupTooOld`. Die Stufen-Metriken sind wichtig, weil `vm-config`/`vms` im Backup nur *optionale* Tags sind: Ohne sie bliebe ein ausgefallener VM-Dump oder Config-Export still, bis ein Restore die Daten vermisst. Alert: `time() - <metrik> > <schwelle>` (siehe `monitoring/prometheus-alerts.yml`).
 
 ### StÃ¶rungen (Kurzbefund je Alert)
 
 | Alert | Erste PrÃ¼fung | Typische Ursache / MaÃnahme |
 |---|---|---|
-| `BackupTooOld` / `BackupNeverRan` | `systemctl status homelab-backup.service`, `journalctl -u homelab-backup.service -n 200`, `docker compose logs` | rclone-Token abgelaufen (`init.sh` erneut laufen lassen), S3-Key ungÃ¼ltig, Volume voll, `aio-lockfile` steht noch â AIO-Backup-Zeit prÃ¼fen |
+| `BackupTooOld` / `BackupNeverRan` | `systemctl status homelab-backup.service`, `journalctl -u homelab-backup.service -n 200`, `docker compose logs` | rclone-Token abgelaufen (`init.sh` erneut laufen lassen), S3-Key ungÃ¼ltig, Volume voll, `aio-lockfile` steht noch â AIO-Backup-Zeit prÃ¼fen, Immich-Database-dump-Settings prÃ¼fen (Frische-Check `immich-db-dump`), Paperless-Export-Cron prÃ¼fen (`paperless-export`) |
 | `VmDumpTooOld` / `VmDumpNeverRan` | `journalctl -u homelab-vm-dump.service -n 200` auf dem KVM-Host | `libvirtd` nicht aktiv, `DUMP_DIR`-LV voll, `virsh backup-begin`/NBD-Fehler, `DOMAINS`-Name umbenannt |
 | `AnsibleExportTooOld` / `AnsibleExportNeverRan` | `journalctl -u homelab-ansible-export.service -n 200`, `/var/log/ansible-export.log` | VM offline, SSH-Key fehlt, `known_hosts` veraltet (Host-Key geÃ¤ndert â neu einscannen, siehe `../ansible/README.md`) |
 | `BackupMaintenanceTooOld` | `journalctl -u homelab-backup-maintenance.service -n 200` | `restic check` schlÃ¤gt fehl (Repo-Korruption!) oder GDrive-Prune bricht ab â unbedingt manuell nachziehen |
@@ -243,20 +256,34 @@ cd backup
 docker compose run --rm backup /scripts/list.sh gdrive
 docker compose run --rm backup /scripts/list.sh s3
 
-# Restore aus GDrive (z. B. Immich)
+# Restore aus GDrive (z. B. Immich per restic)
 docker compose run --rm backup /scripts/restore.sh gdrive latest /restore
 
-# Restore aus Hetzner S3
+# Restore aus Hetzner S3 (restic-Quellen: Paperless, n8n, Traefik, VMs, ...)
 docker compose run --rm backup /scripts/restore.sh s3 latest /restore
 ```
 
-FÃ¼r `restore.sh s3` kopiert das Skript das S3-Repo zunÃ¤chst in ein temporÃ¤res Verzeichnis unter `/tmp` im Container und restoriert danach daraus. Das S3-Repo enthÃ¤lt seit dem Dual-Target auch die Immich-Daten, kann also groÃ sein â bei Platzmangel beim Restore per `docker compose run` ein ausreichend groÃes Volume auf `/tmp` mounten. Die Dateien liegen danach unter `$RESTORE_DIR/data/...`. `list.sh s3` listet das lokale S3-Repo; auf einem neuen Host ohne lokales Repo direkt `restore.sh s3 latest /restore` ausfÃ¼hren.
-
-**Immich-Datenbank wiederherstellen:**
+**Immich wiederherstellen** (Dateien aus GDrive oder S3, Datenbank Ã¼ber die Immich-WeboberflÃ¤che):
 
 ```bash
-docker exec -i immich_postgres psql -U postgres < $RESTORE_DIR/data/staging/dumps/immich/immich-postgres.sql
+# Dateien aus GDrive (restic):
+docker compose run --rm backup /scripts/restore.sh gdrive latest /restore
+
+# Dateien aus S3 (rclone crypt, entschlÃ¼sselt transparent):
+rclone copy immich-crypt: /mnt/hdd/restore/immich
 ```
+
+Danach `UPLOAD_LOCATION` auf das Restore-Verzeichnis zeigen lassen und die Datenbank Ã¼ber **Verwaltung â Wartung â Datenbank-Backup wiederherstellen** aus dem mitgesicherten `backups/`-Ordner einspielen (die Dump-Dateien liegen im Restore unter `<ziel>/backups/`).
+
+**Paperless wiederherstellen:** Export aus GDrive oder S3 zurÃ¼ckkopieren und in einer frischen Paperless-Instanz importieren:
+
+```bash
+docker exec <paperless-webserver> document_importer <pfad-zum-export>
+```
+
+API-Tokens sind nicht im Export enthalten und mÃ¼ssen neu erzeugt werden.
+
+FÃ¼r `restore.sh s3` kopiert das Skript das S3-Repo zunÃ¤chst in ein temporÃ¤res Verzeichnis unter `/tmp` im Container und restoriert danach daraus. Bei Platzmangel beim Restore per `docker compose run` ein ausreichend groÃes Volume auf `/tmp` mounten. Die Dateien liegen danach unter `$RESTORE_DIR/data/...`. `list.sh s3` listet das lokale S3-Repo; auf einem neuen Host ohne lokales Repo direkt `restore.sh s3 latest /restore` ausfÃ¼hren.
 
 **Nextcloud wiederherstellen:** Borg-Repo von S3 oder GDrive zurÃ¼ckkopieren (siehe Abschnitt "Nextcloud AIO") und Restore Ã¼ber die AIO-OberflÃ¤che durchfÃ¼hren.
 
@@ -277,17 +304,18 @@ Recovery auf einem neu installierten VPS: Docker/Compose bereitstellen, Ghost- u
 | Datei | Zweck |
 |---|---|
 | `.env` | Ziel-Schalter (`BACKUP_TARGET_*`), Pfade, HDD-Mounts, S3-Remote, Retention (aus `.env.example` kopieren, gitignored) |
-| `config/rclone.conf` | Remotes `gdrive` und `hetzner` (gitignored, nie committen) |
+| `config/rclone.conf` | Remotes `gdrive`, `hetzner` und `immich-crypt` (gitignored, nie committen) |
 | `config/restic-password` | restic-Passwort (gitignored, im Passwort-Manager sichern!) |
 | `config/excludes/*.txt` | restic-Exclude-Dateien pro Quelle |
 
 ## Hinweise
 
-- **Immich:** `thumbs/` und `encoded-video/` werden ausgeschlossen (werden von Immich neu generiert). `IMMICH_DATA` auf das gesamte `UPLOAD_LOCATION` auf der HDD zeigen lassen. Immich-Daten und Immich-DB-Dump gehen auf **alle aktivierten Ziele**.
-- **GDrive-Tagesquota:** Der Erstlauf Ã¼bertrÃ¤gt alle Quellen je Ziel (~0,9 T zusammen); die GDrive-Uploadquote (~750 G/Tag) kann das auf zwei NÃ¤chte verteilen. restic setzt im Folgelauf nahtlos fort; dafÃ¼r `RCLONE_BWLIMIT` passend setzen.
+- **Immich:** `thumbs/` und `encoded-video/` werden ausgeschlossen (werden von Immich neu generiert). `IMMICH_DATA` auf das gesamte `UPLOAD_LOCATION` auf der HDD zeigen lassen. Die DB-Dumps erzeugt Immich selbst (Database Dump Settings, tÃ¤glich/keep 30) in `UPLOAD_LOCATION/backups`; sie gehen mit den Fotos auf **alle aktivierten Ziele**. Keine DB-Container-Variablen und kein docker.sock mehr nÃ¶tig.
+- **Immich auf S3:** verschlÃ¼sselte Datei-Kopie per rclone crypt (`immich-crypt`), kein restic und kein Staging-Repo (Fotos sind vorkomprimiert, Dedup bringt nichts). Historie entsteht serverseitig Ã¼ber Object-Lock-Versionen (30 Tage); Snapshot-Semantik gibt es nur im GDrive-restic. Restore: `rclone copy immich-crypt: <ziel>`.
+- **GDrive-Tagesquota:** Der Erstlauf Ã¼bertrÃ¤gt alle Quellen je Ziel; die GDrive-Uploadquote (~750 G/Tag) kann das auf zwei NÃ¤chte verteilen. restic setzt im Folgelauf nahtlos fort; dafÃ¼r `RCLONE_BWLIMIT` passend setzen.
 - **Nextcloud:** ausschlieÃlich Ã¼ber das AIO-Borg-Repo auf der HDD; kein separater restic-Data-Mount mehr.
 - **Hetzner S3 / Object Lock:** Bucket bei Erstellung mit Object Lock und Retention COMPLIANCE anlegen (mind. 30 Tage). Backup-Key nur upload/read; kein clientseitiges Prune/LÃ¶schen auf dem Lock-Bucket. Bucket-Management nur mit separatem Admin-Zugang (domain-unabhÃ¤ngige 2FA). Retention/Lifecycle serverseitig pflegen; der Bucket wÃ¤chst append-only. Die Skripte setzen Object-Lock-Header (`S3_OBJECT_LOCK_DAYS=30`, muss zur Bucket-Default-Retention passen), damit rclone beim Upload auch Content-MD5 mitschickt.
-- **Lokales S3-restRepo:** wÃ¤chst, weil dort kein Prune lÃ¤uft. Es enthÃ¤lt seit dem Dual-Target auch die Immich-Daten â `/srv/backup-repos` entsprechend beobachten. VM-Image-Dumps sind optional (`DUMP_IMAGES=no` als Standard); Config-Exporte sind klein.
+- **Lokales S3-restRepo:** wÃ¤chst, weil dort kein Prune lÃ¤uft. Es enthÃ¤lt **nicht** die Immich-Fotos (die gehen per rclone crypt direkt nach S3), also im Wesentlichen Paperless/n8n/Traefik/VM-Config/VM-Dumps. VM-Image-Dumps sind optional (`DUMP_IMAGES=no` als Standard); Config-Exporte sind klein.
 - **VM-Config-Exporte** kÃ¶nnen Secrets enthalten (`.env`-Dateien, App-Configs mit PasswÃ¶rtern). Der Export auf dem Host sollte mit `chmod 700`/`600` laufen; restic verschlÃ¼sselt client-seitig, aber der Staging-Bereich auf dem Host ist Klartext.
 - **Berechtigungen (uid/gid)** bleiben beim Ansible-Export erhalten (`rsync -a` Ã¼ber `synchronize` als root). Beim Restore `tar --numeric-owner -p` bzw. `restic restore` als root verwenden.
-- **Restore-Tests** fÃ¼r GDrive, S3-restic und Nextcloud-Borg regelmÃ¤Ãig durchfÃ¼hren (Hiscox CyberClear).
+- **Restore-Tests** fÃ¼r GDrive, S3-restic, die Immich-crypt-Kopie und Nextcloud-Borg regelmÃ¤Ãig durchfÃ¼hren (Hiscox CyberClear).

@@ -95,7 +95,7 @@ backup_source_all() {
 
 # --- Fehlerbehandlung -------------------------------------------------------
 # Ein fehlgeschlagenes Ziel (z. B. GDrive-Token abgelaufen) darf die uebrigen
-# Ziele nicht blokkieren: FAILURES sammelt die Namen, der Lauf wird am Ende
+# Ziele nicht blockieren: FAILURES sammelt die Namen, der Lauf wird am Ende
 # trotzdem als fehlgeschlagen beendet (systemd -> keine Frische-Metrik ->
 # Alert). "die" bleibt fuer Vorbedingungen, ohne die gar nichts geht.
 FAILURES=""

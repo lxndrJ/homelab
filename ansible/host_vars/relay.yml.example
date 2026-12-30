@@ -1,0 +1,16 @@
+# Beispiel-Host-Var für den Relay-VPS (UpCloud, Traefik + WireGuard).
+# Echte Datei als host_vars/<host>.yml anlegen und NICHT committen.
+#
+# Kritischstes Stück: /etc/wireguard/wg0.conf enthält die Private Keys des
+# WireGuard-Tunnels ins Homelab - ohne sie müssen alle Peers neu konfiguriert
+# werden. Der Export braucht become (sudo), da /etc/wireguard root-only ist.
+# Pfade an die reale Installation anpassen (Traefik als Docker oder nativ).
+
+config_dirs:
+  - /etc/wireguard
+  # Traefik nativ: Config + ACME/Let's-Encrypt-Keys
+  - /etc/traefik
+
+# Traefik als Docker-Compose-Stack (inkl. .env und acme.json im Volume-Pfad):
+compose_dirs: []
+#  - /opt/traefik/

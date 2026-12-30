@@ -61,3 +61,6 @@ Der Hypervisor steht als Gruppe `kvm_host` in der Inventory (siehe `inventory.in
 - **UIDs/GIDs:** Der Export läuft als root, `ansible.builtin.synchronize` (rsync `-a`) erhält Berechtigungen und numerische IDs. Beim Restore `tar --numeric-owner -p` verwenden.
 - **Ignorierte Fehler:** Nicht jede VM hat netplan/systemd-Units; fehlende Pfade werden übersprungen, damit ein Playbook-Lauf nicht komplett abbricht.
 - Zielzustand wäre, die VMs komplett in Ansible zu deklarieren; dieser Export ist das Sicherheitsnetz für den unmodellierten Rest.
+## Relay-VPS (UpCloud) als Managed Node
+
+Der Relay (Traefik + WireGuard-Tunnel ins Homelab) steht als Gruppe `[vps]` in der Inventory; `site.yml` läuft mit `hosts: pve_vms:kvm_host:vps` auch gegen ihn. Kritischstes Stück: `/etc/wireguard/wg0.conf` mit den **WG-Private-Keys** — ohne sie müssen nach einem Rebuild alle Peers neu konfiguriert werden. Da der Host öffentlich erreichbar ist: **Export-User mit passwordless sudo statt root-SSH** (Vorlagen: `../backup/ssh/README.md`, `sudoers-export.example`), `known_hosts` aktuell halten. Vorlage für die Host-Vars: `host_vars/relay.yml.example` (Pfade an die reale Traefik-Installation anpassen — Docker oder nativ).

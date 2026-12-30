@@ -20,5 +20,12 @@ gpu-vm       ansible_host=192.168.1.13 ansible_user=root
 [kvm_host]
 kvm-host     ansible_host=192.168.1.1 ansible_user=root
 
+# Externe VPS (öffentlich erreichbar!): Export-User mit passwordless sudo
+# statt root-SSH. Relay (UpCloud, Traefik + WireGuard): /etc/wireguard enthält
+# die WG-Private-Keys -> nur per become lesbar, Export läuft verschlüsselt
+# ins restic-Repo. Siehe host_vars/relay.yml.example und backup/ssh/README.md.
+[vps]
+relay-vm     ansible_host=203.0.113.20 ansible_user=export ansible_become=true ansible_become_method=sudo
+
 [pve_vms:vars]
 export_root=/srv/vm-backups/ansible

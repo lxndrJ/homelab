@@ -104,6 +104,7 @@ sudo systemctl enable --now homelab-backup.timer homelab-backup-maintenance.time
 
 - `homelab-backup.timer`: täglich 03:00 Uhr Backup
 - `homelab-backup-maintenance.timer`: sonntags 04:00 Uhr prune (nur bei aktiviertem GDrive-Ziel) + check
+- `homelab-vps-backup.timer`: täglich 03:30 Uhr VPS-Pull (Strato → Bucket `homelab-vps`); nur sinnvoll, wenn `VPS_STRATO_SSH` in der `.env` gesetzt ist (leer = stiller Skip). Installation analog: `sudo cp backup/systemd/homelab-vps-backup.{service,timer} /etc/systemd/system/` + daemon-reload + enable.
 - Nextcloud-AIO-Backup-Uhrzeit vor 03:00 setzen (z. B. 02:00), damit das Borg-Repo vor dem Copy-Lauf fertig ist.
 
 Cron-Alternative: `0 3 * * * cd /srv/homelab/backup && docker compose run --rm backup /scripts/backup.sh`
@@ -287,17 +288,21 @@ Für `restore.sh s3` kopiert das Skript das S3-Repo zunächst in ein temporäres
 
 **Nextcloud wiederherstellen:** Borg-Repo von S3 oder GDrive zurückkopieren (siehe Abschnitt "Nextcloud AIO") und Restore über die AIO-Oberfläche durchführen.
 
-### STRATO-VPS: Recovery über DB-Dumps (Entscheidung 30.12.2026)
+### STRATO-VPS: Pull-Backup und Recovery (Entscheidung 30.12.2026, Job seit 31.12.)
 
 Für den STRATO-VPS (Webserver/Docker) ist keine Disk-Image-Sicherung vorgesehen. Recovery-Grundlage sind die extern kopierten DB-Dumps:
 
-- **Ghost:** MySQL-Dump aus `offenba/backup` plus `ghost-content/`
-- **Umami:** separater Postgres-Dump, ergänzend zu `offenba/backup`
+- **Ghost:** MySQL-Dump aus `offenba/backup` (stack-eigener Nightly-Job auf dem VPS) plus `ghost-content/`
+- **Umami:** Postgres-Dump on-demand per SSH + `docker exec` durch `vps-backup.sh`
 - **Stack-Neubau:** zusätzlich Docker Compose und `.env`; die echte `.env` wird nicht ins Repo committed
 
-Die Dumps und Konfigurationsdateien werden per rclone in den separaten Bucket `homelab-vps`, Präfix `strato/`, kopiert. Geplant sind Object Lock COMPLIANCE (mindestens 30 Tage), ein Backup-Key nur für Upload/Lesen sowie Bucket-Management mit separatem Admin-Zugang und domain-unabhängiger 2FA.
+**Pull-Modell (`scripts/vps-backup.sh`, täglich 03:30):** Die Backup-VM holt die Daten per SSH/rsync vom VPS und kopiert sie per rclone in den separaten Bucket `homelab-vps`, Präfix `strato/`. **Auf dem VPS liegen keine Backup-Credentials** — der SSH-Key ist dort per `authorized_keys` (`restrict`, `from=`, optional Forced Command) beschränkt (Setup: `ssh/README.md`). Das Staging (`VPS_STAGING_DIR`) spiegelt den aktuellen Stand (`rsync --delete`); S3 bleibt append-only (`rclone copy` ohne `--delete`, Object-Lock-Header). Bucket-Anforderungen: Object Lock COMPLIANCE (mind. 30 Tage) **bei Erstellung**, Backup-Key nur Upload/Lesen, Bucket-Management mit separatem Admin-Zugang (domain-unabhängige 2FA). Der gleiche Hetzner-Account teilt das 1-TB-Inklusivkontingent über alle Buckets.
 
-Recovery auf einem neu installierten VPS: Docker/Compose bereitstellen, Ghost- und Umami-Dumps einspielen und Ghost-Content wiederherstellen. Der externe Copy-Job, die finalen Bucket-Einstellungen und ein dokumentierter Restore-Test sind noch offen.
+Einrichtung: `.env`-Variablen `VPS_STRATO_SSH`, `VPS_STRATO_STACK_DIR`, `VPS_STRATO_SYNC_PATHS`, `VPS_UMAMI_DB_CONTAINER`/`-USER`, `VPS_STAGING_DIR` setzen; SSH-Key + known_hosts nach `config/ssh-vps/` (gitignored); Bucket anlegen; Timer enablen. Frische-Metrik `vps_backup_last_success_timestamp_seconds` + Alerts `VpsBackupTooOld`/`VpsBackupNeverRan`.
+
+**Recovery auf einem neu installierten VPS:** Docker/Compose bereitstellen, Stack-Dateien (Compose, `.env`, `ghost-content/`) aus `homelab-vps/strato/` zurückholen, Ghost-MySQL-Dump einspielen, Umami-Postgres-Dump einspielen, Stack starten. **Restore-Test dokumentieren** (Hiscox) — steht noch aus.
+
+**Relay-VPS (UpCloud, Traefik + WireGuard):** kein eigener Pull-Job — der Relay hängt als Gruppe `[vps]` im Ansible-Export (`host_vars/relay.yml.example`): `/etc/wireguard` (**WG-Private-Keys!**), Traefik-Config/Compose. Läuft über die bestehende Kette restic → beide Ziele. Export-User mit sudo statt root-SSH (öffentlich erreichbarer Host), siehe `ssh/README.md`.
 
 ## Konfiguration
 

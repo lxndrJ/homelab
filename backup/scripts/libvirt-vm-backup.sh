@@ -19,7 +19,7 @@ FREEZE=${FREEZE:-no}
 DOMAINS=${DOMAINS:-}
 
 mkdir -p "$CONF_DIR/pools" "$CONF_DIR/nvram" "$DUMP_DIR"
-# VM-XMLs/NVRAM/LVM-Metadaten koennen Secrets und Interna enthalten:
+# VM-XMls/NVRAM/LVM-Metadaten koennen Secrets und Interna enthalten:
 # Verzeichnis nur fuer root lesbar (der Backup-Container liest es per NFS als root).
 chmod 700 "$CONF_DIR"
 
@@ -65,13 +65,62 @@ if command -v vgs >/dev/null 2>&1; then
   vgcfgbackup -f "$CONF_DIR/lvm/vgcfg-%s.backup" >/dev/null 2>&1 || true
 fi
 
-# Live-Dump einer laufenden VM per virsh backup-begin (Pull-Mode): libvirt
-# stellt jede Disk per NBD bereit, qemu-img konvertiert sie nach qcow2.
-# Block-Geraete (LVs/Passthrough-Disks) werden uebersprungen - sie sind
-# entweder anderweitig gesichert (z. B. HDD) oder bewusst nicht dumpbar
-# (z. B. Storj-Nodes).
+# Live-Dump einer laufenden VM per virsh backup-begin im PULL-Modus:
+# libvirt startet pro VM einen NBD-Export auf 127.0.0.1 (Port vergibt libvirt;
+# die Ausgabe von backup-begin enthaelt KEINE URLs - Port und Exportnamen stehen
+# nur in virsh backup-dumpxml). qemu-img liest die Exports (Exportname =
+# Disk-Target, Sicht ist raw) und schreibt qcow2 nach DUMP_DIR. Scratch-Dateien
+# (Gast-Writes waehrend des Dumps) liegen auf der Dump-LV, libvirt legt sie
+# selbst an und loescht sie beim Job-Ende. Block-Geraete (LVs/Passthrough) und
+# ISO-Laufwerke werden mit backup='no' markiert - sie sind entweder anderweitig
+# gesichert (z. B. HDD) oder bewusst nicht dumpbar (z. B. Storj-Nodes).
+# WICHTIG: Der Pull-Modus-Job endet NICHT von selbst, sondern erst per
+# virsh domjobabort (ein Kommando "virsh backup-end" existiert in libvirt
+# nicht). Ohne Abbruch blockiert der aktive Job den naechsten backup-begin.
 dump_running_vm() {
   d=$1
+  xml=$(mktemp "/tmp/homelab-backup-$d.XXXXXX")
+  jobxml=$(mktemp "/tmp/homelab-backup-$d-job.XXXXXX")
+  scratch_dir="$DUMP_DIR/scratch-$d"
+  mkdir -p "$scratch_dir"
+
+  disks_raw=$(virsh domblklist "$d" --details)
+
+  # Dumpbare Datei-Disks (Exportname = Disk-Target); ISO-Medien und
+  # Block-Geraete/Passthrough sind bewusst nicht dabei.
+  targets=$(printf '%s\n' "$disks_raw" | awk '
+    $1 == "file" && $3 != "" && $3 != "-" && $3 !~ /\.iso$/ { print $2 }')
+  printf '%s\n' "$disks_raw" | awk '
+    $1 != "Type" && $1 != "file" && $2 != "" && $2 != "Target" {
+      print "  skip " $2 " (Block-Geraet/Passthrough/ISO)"
+    }'
+
+  if [ -z "$targets" ]; then
+    echo "  keine dumpbaren Datei-Disks fuer $d, ueberspringe"
+    rm -f "$xml" "$jobxml"
+    rmdir "$scratch_dir" 2>/dev/null || true
+    return 0
+  fi
+
+  # Backup-XML: Pull-Modus, NBD-Server nur auf localhost; ohne Port-Angabe
+  # waehlt libvirt einen freien Port (ab libvirt 8.10). Nicht gelistete Disks
+  # wuerde libvirt mit Default-Einstellungen ebenfalls sichern wollen ->
+  # Block-/ISO-Disks explizit backup='no' setzen.
+  {
+    echo "<domainbackup mode='pull'>"
+    echo "  <server transport='tcp' name='127.0.0.1'/>"
+    echo "  <disks>"
+    printf '%s\n' "$disks_raw" | awk -v scratch="$scratch_dir" '
+      $1 == "Type" || $2 == "" || $2 == "Target" { next }
+      $1 == "file" && $3 != "" && $3 != "-" && $3 !~ /\.iso$/ {
+        printf "    <disk name=\"%s\" type=\"file\"><scratch file=\"%s/%s.scratch\"/></disk>\n", $2, scratch, $2
+        next
+      }
+      { printf "    <disk name=\"%s\" backup=\"no\"/>\n", $2 }'
+    echo "  </disks>"
+    echo "</domainbackup>"
+  } > "$xml"
+
   frozen=no
   if [ "$FREEZE" = "yes" ]; then
     if virsh domfsfreeze "$d" >/dev/null 2>&1; then
@@ -80,31 +129,48 @@ dump_running_vm() {
       echo "  domfsfreeze fehlgeschlagen (qemu-guest-agent aktiv?), Dump wird crash-consistent"
     fi
   fi
+
   echo "live-dumping running vm: $d"
-  nbd_list=$(virsh backup-begin "$d" 2>/dev/null) || {
+  if ! virsh backup-begin "$d" "$xml" >/dev/null 2>&1; then
     echo "  backup-begin fehlgeschlagen fuer $d, ueberspringe"
     if [ "$frozen" = "yes" ]; then
       virsh domfsthaw "$d" >/dev/null 2>&1 || true
     fi
+    rm -f "$xml" "$jobxml"
+    rm -rf "$scratch_dir"
     return 0
-  }
+  fi
   # Point-in-Time steht fest, der Freeze kann sofort geloest werden
   # (der NBD-Export haelt die Snapshot-Sicht, die VM laeuft normal weiter).
   if [ "$frozen" = "yes" ]; then
     virsh domfsthaw "$d" >/dev/null 2>&1 || true
   fi
-  for url in $(echo "$nbd_list" | grep -o 'tcp://[^ ]*'); do
-    port=$(echo "$url" | sed 's|tcp://[^:]*:\([0-9]*\)/.*|\1|')
-    name=${url##*/}
-    if ! virsh domblklist "$d" --details | awk -v t="$name" '$1 == "file" && $3 == t { found = 1 } END { exit !found }'; then
-      echo "  skip $name (Block-Geraet/Passthrough)"
-      continue
-    fi
-    echo "  dumping $name via NBD (localhost:$port)"
-    qemu-img convert -p -f raw -O qcow2 "nbd:localhost:${port}:exportname=${name}" "$DUMP_DIR/${d}-${name}.qcow2" ||
-      echo "  qemu-img convert fehlgeschlagen fuer $name"
+
+  # Tatsaechlichen NBD-Port aus der Job-Beschreibung lesen (Exportname = Target)
+  virsh backup-dumpxml "$d" > "$jobxml" 2>/dev/null || true
+  port=$(sed -n "s/.*port='\([0-9][0-9]*\)'.*/\1/p" "$jobxml" | head -n 1)
+  if [ -z "$port" ]; then
+    echo "  kein NBD-Port in backup-dumpxml, breche Job fuer $d ab"
+    virsh domjobabort "$d" >/dev/null 2>&1 || true
+    rm -f "$xml" "$jobxml"
+    rm -rf "$scratch_dir"
+    return 0
+  fi
+
+  for t in $targets; do
+    echo "  dumping $t via NBD (127.0.0.1:$port)"
+    qemu-img convert -p -f raw -O qcow2 \
+      "nbd:127.0.0.1:${port}:exportname=${t}" \
+      "$DUMP_DIR/${d}-${t}.qcow2" ||
+      echo "  qemu-img convert fehlgeschlagen fuer $t"
   done
-  virsh backup-end "$d" >/dev/null 2>&1 || true
+
+  # Pull-Modus-Job beenden: Pull-Backups laufen nicht von selbst aus, ohne
+  # domjobabort bleibt der Job aktiv und blockiert den naechsten Lauf.
+  virsh domjobabort "$d" >/dev/null 2>&1 ||
+    echo "  domjobabort fehlgeschlagen fuer $d (Job noch aktiv? manuell: virsh domjobabort $d)"
+  rm -f "$xml" "$jobxml"
+  rmdir "$scratch_dir" 2>/dev/null || true
 }
 
 if [ "$DUMP_IMAGES" = "yes" ]; then

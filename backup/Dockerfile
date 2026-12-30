@@ -2,7 +2,9 @@ FROM restic/restic:0.17.3
 
 # rclone >= 1.75.0 wird fuer S3 Object Lock benoetigt.
 # Statisches Binary, damit nicht die aeltere Alpine-Version verwendet wird.
-RUN apk add --no-cache ca-certificates tzdata docker-cli \
+# Kein docker-cli mehr: Der Stack macht keine docker-exec-DB-Dumps, der
+# Container braucht weder Docker-Zugriff noch docker.sock.
+RUN apk add --no-cache ca-certificates tzdata \
  && rm -f /usr/bin/rclone \
  && arch=$(uname -m) \
  && case "$arch" in \

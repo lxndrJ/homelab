@@ -113,7 +113,7 @@ groups:
           severity: warning
         annotations:
           summary: "GDrive-Prune älter als 8 Tage"
-          description: "prune.sh ist seit über einer Woche nicht erfolgreich gelaufen - das GDrive-Repo wächst unkontrolliert (KEEP_*-Retention greift nicht). Bei BACKUP_TARGET_GDRIVE=no ist der Alert erwartbar falsch, dann Regel ausblenden."
+          description: "prune.sh ist seit über einer Woche nicht erfolgreich gelaufen - das GDrive-Repo wächst unkontrolliert (KEEP_*-Retention greift nicht). Bei BACKUP_TARGET_GDRIVE=no beendet prune.sh sich erfolgreich (stiller Skip), die Metrik wird also weiter geschrieben und dieser Alert feuert nicht."
 
       - alert: BackupMaintenanceNeverRan
         expr: absent(backup_maintenance_last_success_timestamp_seconds)
@@ -173,20 +173,26 @@ groups:
       # append-only rclone-Kopie auf den Object-Lock-Bucket), das VPS-Staging
       # ist ein rsync-Spiegel. Ohne diese Metrik fällt das Wachstum erst auf,
       # wenn /srv voll ist und der nächtliche Lauf scheitert.
-      # Annahme: beide Staging-Bereiche liegen auf demselben Dateisystem wie
-      # mountpoint="/srv" (Defaults aus .env.example). Liegen sie woanders,
-      # mountpoint auf beiden Seiten der Regel anpassen.
+      # Annahme: die Staging-Bereiche liegen auf dem Host, dessen node_exporter
+      # auch mountpoint="/srv" liefert (Defaults aus .env.example). on(instance)
+      # ist Pflicht, sonst vergleicht PromQL die vollen Label-Mengen (path/fs
+      # links, device/fstype/mountpoint rechts) und die Regel feuert nie;
+      # group_left(), weil links mehrere Serien pro Instanz liegen (ein Bereich
+      # je Pfad). Zieht das Staging auf ein anderes Dateisystem um, muss der
+      # mountpoint hier angepasst werden - das fs-Label von
+      # backup_staging_bytes{path,fs} zeigt in Grafana, wo die Bereiche wirklich
+      # liegen, und BackupStagingMetricsMissing meldet ganz fehlende Serien.
 
       - alert: BackupStagingOutgrowsDisk
         expr: |
-          (predict_linear(backup_staging_total_bytes[14d], 30*86400) - backup_staging_total_bytes)
-            > sum(node_filesystem_avail_bytes{mountpoint="/srv"})
+          (predict_linear(backup_staging_bytes[14d], 30*86400) - backup_staging_bytes)
+            > on(instance) group_left() node_filesystem_avail_bytes{mountpoint="/srv"}
         for: 6h
         labels:
           severity: warning
         annotations:
-          summary: "Backup-Staging wächst schneller als /srv Platz hat (~30 Tage)"
-          description: "Bei aktuellem Trend brauchen S3-restRepo + VPS-Staging in 30 Tagen mehr Platz, als auf /srv frei ist. Optionen: DUMP_IMAGES einschränken, S3_STAGING_DIR auf eine eigene Platte verlegen (.env-Pfad + Compose-Mount), LV erweitern. Achtung: das Hetzner-Bucket wächst ebenfalls append-only (1-TB-Inklusivkontingent gilt für ALLE Buckets des Accounts) - manuell mit 'rclone size hetzner:homelab-backups' prüfen, dafür gibt es keine API-Metrik."
+          summary: "Backup-Staging wächst schneller als freier Platz auf /srv (~30 Tage)"
+          description: "Bei aktuellem Trend braucht dieser Staging-Bereich in 30 Tagen mehr Platz, als auf /srv frei ist ({{ $labels.path }}). Optionen: DUMP_IMAGES einschränken, S3_STAGING_DIR auf eine eigene Platte verlegen (.env-Pfad + Compose-Mount, danach mountpoint in dieser Regel anpassen), LV erweitern. Achtung: das Hetzner-Bucket wächst ebenfalls append-only (1-TB-Inklusivkontingent gilt für ALLE Buckets des Accounts) - manuell mit 'rclone size hetzner:homelab-backups' prüfen, dafür gibt es keine API-Metrik."
 
       - alert: BackupStagingMetricsMissing
         expr: absent(backup_staging_total_bytes)

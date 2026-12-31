@@ -3,9 +3,11 @@ Description=Homelab backup maintenance (GDrive prune)
 Requires=docker.service
 # Integritaetspruefung zuerst, dann Prune (beide arbeiten auf dem GDrive-Repo,
 # restic check bricht bei gehaltenem exklusivem Lock ab). After= sortiert die
-# Units nur, wenn beide zur gleichen Minute anstehen - ohne check.timer laeuft
-# der Prune trotzdem allein. Bewusst KEIN Requires=: ein fehlgeschlagener Check
-# soll den Prune nicht blockieren (beide haben eigene Metrik + eigenen Alert).
+# Units nur, wenn beide Jobs in derselben systemd-Transaktion landen - zwei
+# getrennt ausloesende Timer garantieren das nicht. Die zuverlaessige
+# Serialisierung macht deshalb flock unten im ExecStart. Bewusst KEIN
+# Requires=: ein fehlgeschlagener Check soll den Prune nicht blockieren
+# (beide haben eigene Metrik + eigenen Alert).
 After=docker.service homelab-backup-check.service
 
 [Service]
@@ -16,7 +18,10 @@ WorkingDirectory=/srv/homelab/backup
 # still aus, sobald der erste fehlschlaegt. Ein abgebrochener GDrive-Prune
 # haette so die Integritaetspruefung mitgerissen, ohne dass ein eigener Alert
 # die Ursache zeigt.
-ExecStart=/usr/bin/docker compose run --rm backup /scripts/prune.sh
+# flock serialisiert alle Laeufe, die das GDrive-restic-Repo anfassen
+# (backup/check/prune/restore-check) - sonst bricht restic mit
+# "repository is already locked" ab. Braucht util-linux auf dem Host.
+ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm backup /scripts/prune.sh
 # Maintenance-Frische als Prometheus-Metrik (node_exporter textfile collector):
 # ein still ausbleibender Prune (GDrive-Repo waechst unkontrolliert) wird so
 # sichtbar. Fuer die Integritaetspruefung gilt backup_check_last_success_...

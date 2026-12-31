@@ -66,6 +66,36 @@ offsite_complete() {
   fi
 }
 
+# Einzelne Datei byte-genau gegen die Offsite-Kopie pruefen: rclone cat holt
+# die Datei zurueck, sha256 wird verglichen. Der Exit-Status von rclone wird
+# explizit geprueft - in einer Pipeline zu sha256sum ginge er verloren und ein
+# Download-Fehler kaeme als Hash des Leerstrings an (nicht von einer echten
+# Byte-Abweichung zu unterscheiden).
+byte_check() {
+  name=$1
+  local_file=$2
+  remote_url=$3
+  if [ ! -f "$local_file" ]; then
+    log "WARN byte check uebersprungen: $local_file fehlt lokal ($name)"
+    return 0
+  fi
+  log "byte check: $name <- $remote_url"
+  if ! rclone cat "$remote_url" $RCLONE_NET_FLAGS > "$WORK_DIR/byte-check.bin" 2>/dev/null; then
+    log "CRITICAL $name liess sich nicht zuruecklesen (rclone cat auf $remote_url fehlgeschlagen)"
+    note_failure "$name"
+    return 0
+  fi
+  sum_local=$(sha256sum "$local_file" | cut -d' ' -f1)
+  sum_remote=$(sha256sum "$WORK_DIR/byte-check.bin" | cut -d' ' -f1)
+  rm -f "$WORK_DIR/byte-check.bin"
+  if [ "$sum_local" = "$sum_remote" ]; then
+    log "byte check ok: $name (sha256 identisch)"
+  else
+    log "CRITICAL sha256 von $name weicht ab (lokal: $sum_local, Offsite: $sum_remote)"
+    note_failure "$name"
+  fi
+}
+
 # --- 1. Echter Restore aus GDrive (restic --verify) -------------------------
 if [ "$GDRIVE_ENABLED" = "yes" ]; then
   dest="$WORK_DIR/gdrive-$RESTORE_CHECK_TAG"
@@ -92,7 +122,16 @@ if [ "$S3_ENABLED" = "yes" ]; then
     --exclude 'locks/*' --exclude 'tmp/*'
 fi
 
-if [ -d /data/aio-borg ]; then
+if [ ! -d /data/aio-borg ]; then
+  log "CRITICAL AIO-Borg-Repo fehlt: /data/aio-borg (HDD-Mount pruefen)"
+  note_failure aio-borg
+elif [ -z "$(ls -A /data/aio-borg 2>/dev/null)" ]; then
+  # Leer = ausgehaengter/kaputter Mount. Ohne diese Pruefung liefe rclone check
+  # gegen eine leere Quelle gruen durch, obwohl die Offsite-Kopie nie
+  # aktualisiert wurde (Muster wie bei /data/immich in backup.sh).
+  log "CRITICAL AIO-Borg-Repo ist leer: /data/aio-borg (Mount pruefen)"
+  note_failure aio-borg-empty
+else
   if [ "$S3_ENABLED" = "yes" ]; then
     offsite_complete aio-borg-s3 /data/aio-borg "$AIO_BORG_REMOTE" \
       --exclude 'aio-lockfile' --exclude 'lock.*'
@@ -101,9 +140,17 @@ if [ -d /data/aio-borg ]; then
     offsite_complete aio-borg-gdrive /data/aio-borg "$AIO_BORG_GDRIVE_REMOTE" \
       --exclude 'aio-lockfile' --exclude 'lock.*'
   fi
-else
-  log "CRITICAL AIO-Borg-Repo fehlt: /data/aio-borg (HDD-Mount pruefen)"
-  note_failure aio-borg
+  # rclone check --size-only belegt nur Vollstaendigkeit und Groesse - gleiche
+  # Groesse mit kaputten Bytes bliebe gruen. Deshalb zusaetzlich ein byte-genauer
+  # Vergleich: die Borg-Repo-Config wird beim Init einmal geschrieben und danach
+  # nie veraendert, eignet sich also als stabile Stichprobe (im Gegensatz zu
+  # Segmenten, die AIO laufend neu schreibt).
+  if [ "$S3_ENABLED" = "yes" ]; then
+    byte_check borg-config-s3 /data/aio-borg/config "$AIO_BORG_REMOTE/config"
+  fi
+  if [ "$GDRIVE_ENABLED" = "yes" ]; then
+    byte_check borg-config-gdrive /data/aio-borg/config "$AIO_BORG_GDRIVE_REMOTE/config"
+  fi
 fi
 
 # VPS-Pull-Job: nur pruefbar, wenn er eingerichtet ist (Muster wie
@@ -126,16 +173,7 @@ if [ "$S3_ENABLED" = "yes" ]; then
     fi
     while read -r pack; do
       rel="${pack#"$S3_LOCAL_REPO"/}"
-      log "byte check: lese $S3_REMOTE/$rel aus S3 zurueck"
-      local_sum=$(sha256sum "$pack" | cut -d' ' -f1)
-      remote_sum=$(rclone cat "$S3_REMOTE/$rel" $RCLONE_NET_FLAGS 2>/dev/null |
-        sha256sum | cut -d' ' -f1)
-      if [ -n "$remote_sum" ] && [ "$local_sum" = "$remote_sum" ]; then
-        log "byte check ok: $rel (sha256 identisch)"
-      else
-        log "CRITICAL sha256 von $rel weicht ab (lokal: ${local_sum:-leer}, S3: ${remote_sum:-leer})"
-        note_failure s3-byte-check
-      fi
+      byte_check s3-byte-check "$pack" "$S3_REMOTE/$rel"
     done < "$WORK_DIR/packs.txt"
   else
     log "CRITICAL lokales S3-Repo ohne data/: $S3_LOCAL_REPO (init.sh/backup.sh gelaufen?)"

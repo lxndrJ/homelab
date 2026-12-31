@@ -6,7 +6,9 @@ After=docker.service
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/homelab/backup
-ExecStart=/usr/bin/docker compose run --rm backup /scripts/restore-check.sh
+# flock: gleicher Lock wie backup/check/prune, damit der monatliche Restore-
+# Test nicht in einen laufenden Backup- oder Prune-Lauf greift (restic-Lock).
+ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm backup /scripts/restore-check.sh
 # Restore-Frische als Prometheus-Metrik (node_exporter textfile collector):
 # ohne sie bliebe ein nicht mehr ruecklesbares Offsite-Backup bis zum Ernstfall
 # unsichtbar (Upload-Lauf war ja gruen).

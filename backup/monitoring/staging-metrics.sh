@@ -56,7 +56,16 @@ for dir in "$S3_STAGING_DIR" "$VPS_STAGING_DIR"; do
   [ -d "$dir" ] || continue
   size=$(du -sb "$dir" 2>/dev/null | cut -f1)
   [ -n "$size" ] || continue
-  echo "backup_staging_bytes{path=\"$dir\"} $size" >> "$BODY"
+  # Dateisystem des Bereichs als Label: der Wachstums-Alert vergleicht mit dem
+  # freien Platz eines mountpoints, und bei einem Umzug des Stagings (z. B. auf
+  # die HDD) soll sichtbar werden, dass Metrik und Alert nicht mehr
+  # zusammenpassen - statt still ins Leere zu laufen.
+  fs=$(findmnt -no TARGET --target "$dir" 2>/dev/null | tail -n 1)
+  if [ -z "$fs" ]; then
+    fs=$(df -P "$dir" 2>/dev/null | tail -n 1 | awk '{print $NF}')
+  fi
+  [ -n "$fs" ] || fs="unknown"
+  echo "backup_staging_bytes{path=\"$dir\",fs=\"$fs\"} $size" >> "$BODY"
   total=$((total + size))
 done
 

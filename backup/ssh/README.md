@@ -79,7 +79,7 @@ FIM-Regeln (syscheck) auf der Backup-VM und den Zielen, z. B.:
 ```
 
 Alerts auf: Änderungen an `authorized_keys`/`rclone.conf`/`restic-password`,
-SSH-Logins außerhalb der Backup-Fenster (02:00–04:00), neue User.
+SSH-Logins außerhalb der Backup-Fenster (00:30–06:00), neue User.
 Ein stiller Key-Diebstahl fällt so auf, auch wenn `restrict` den Schaden
 begrenzt.
 

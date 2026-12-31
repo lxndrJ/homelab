@@ -82,7 +82,7 @@ groups:
           summary: "Keine Ansible-Export-Metrik vorhanden"
           description: "homelab-ansible-export.service hat noch nie eine Metrik geschrieben - Timer aktiv?"
 
-      # --- Maintenance (prune + check, sonntags 04:00, getrennte Units) ---
+      # --- Maintenance: Integritätscheck + GDrive-Prune (sonntags 04:00, getrennte Units) ---
       # check.sh und prune.sh laufen in EIGENEN Units mit eigener Metrik: bei
       # zwei ExecStart= in einer oneshot-Unit fällt der zweite Befehl still
       # aus, sobald der erste fehlschlägt (ein abgebrochener GDrive-Prune

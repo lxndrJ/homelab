@@ -9,6 +9,13 @@ services:
     restart: "no"
     environment:
       RESTIC_REPOSITORY_GDRIVE: "rclone:${RCLONE_REMOTE:-gdrive}:${RCLONE_PATH:-homelab-backups}"
+      # Beide muessen auch als eigene Variablen in den Container: lib.sh baut
+      # daraus zur Laufzeit AIO_BORG_GDRIVE_REMOTE, init.sh prueft die Remote.
+      # Nur host-seitig interpolieren (wie bei RESTIC_REPOSITORY_GDRIVE) reicht
+      # nicht - ohne Durchreichung fallen beide still auf die Defaults zurueck
+      # und zeigen bei geaendertem RCLONE_PATH auf ein anderes Ziel als restic.
+      RCLONE_REMOTE: "${RCLONE_REMOTE:-gdrive}"
+      RCLONE_PATH: "${RCLONE_PATH:-homelab-backups}"
       RESTIC_PASSWORD_FILE: /run/secrets/restic_password
       RCLONE_CONFIG: /config/rclone.conf
       RESTIC_CACHE_DIR: /cache
@@ -21,9 +28,21 @@ services:
       S3_OBJECT_LOCK_DAYS: "${S3_OBJECT_LOCK_DAYS:-30}"
       IMMICH_S3_CRYPT_REMOTE: "${IMMICH_S3_CRYPT_REMOTE:-immich-crypt}"
       RCLONE_BWLIMIT: "${RCLONE_BWLIMIT:-}"
+      # Eigenes Limit fuer den VPS-Pull (ueberschreibt RCLONE_BWLIMIT dort).
+      VPS_RCLONE_BWLIMIT: "${VPS_RCLONE_BWLIMIT:-}"
+      # Temporaeres Verzeichnis fuer restore.sh s3 und restore-check.sh
+      # (Default /tmp = Container-Writable-Layer; fuer grosse Restores z. B.
+      # /restore/tmp, das rw gemountete RESTORE_DIR).
+      RESTORE_TMP_DIR: "${RESTORE_TMP_DIR:-/tmp}"
       RESTORE_CHECK_TAG: "${RESTORE_CHECK_TAG:-traefik}"
       RESTORE_CHECK_S3_PACKS: "${RESTORE_CHECK_S3_PACKS:-1}"
       RESTORE_CHECK_HEAD_BYTES: "${RESTORE_CHECK_HEAD_BYTES:-64k}"
+      # Guard fuer VM-Image-Dumps (backup.sh): Tag "vms" wird uebersprungen,
+      # solange in /data/vms noch geschrieben wird.
+      VM_DUMP_QUIET_MINUTES: "${VM_DUMP_QUIET_MINUTES:-10}"
+      # Anteil der Datenpacks, den check.sh wirklich zurueckliest (restic
+      # akzeptiert Prozent, Groessen oder Brueche: 1%, 50G, 1/10).
+      RESTIC_CHECK_SUBSET: "${RESTIC_CHECK_SUBSET:-1%}"
       TZ: "${TZ:-Europe/Berlin}"
       PAPERLESS_EXPORT_DIR: "${PAPERLESS_EXPORT_DIR:-}"
       VPS_STRATO_SSH: "${VPS_STRATO_SSH:-}"

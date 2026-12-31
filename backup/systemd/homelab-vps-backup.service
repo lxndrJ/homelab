@@ -6,7 +6,15 @@ After=docker.service
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/homelab/backup
-ExecStart=/usr/bin/docker compose run --rm backup /scripts/vps-backup.sh
+# Kein flock hier (vps-backup.sh nutzt kein restic), aber dieselbe
+# Timeout-Absicherung: bei Type=oneshot wirkt RuntimeMaxSec= nicht, und ohne
+# TimeoutStartSec= wuerde ein haengender SSH-/rsync-/rclone-Aufruf die Unit
+# unbegrenzt aktiv halten (naechster Lauf startet dann nie).
+TimeoutStartSec=2h
+# --name + ExecStopPost: bei Timeout-Abbruch erreicht SIGKILL nur den
+# Compose-Client, der Container (dockerd-Cgroup) wuerde als Waise weiterlaufen.
+ExecStart=/usr/bin/docker compose run --rm --name homelab-vps-backup-run backup /scripts/vps-backup.sh
+ExecStopPost=/bin/sh -c '/usr/bin/docker rm -f homelab-vps-backup-run >/dev/null 2>&1 || true'
 # Backup-Frische als Prometheus-Metrik (node_exporter textfile collector) -
 # ohne sie faellt ein still fehlgeschlagener VPS-Pull nicht auf.
 ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "vps_backup_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-vps-backup.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-vps-backup.prom'

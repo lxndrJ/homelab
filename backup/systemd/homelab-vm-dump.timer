@@ -1,8 +1,12 @@
 [Unit]
-Description=Tägl. VM-Config-Export + Image-Dumps (02:00, vor Ansible 02:30 und Backup 03:00)
+Description=Tägl. VM-Config-Export + Image-Dumps (00:30, vor Ansible 02:30 und Backup 03:00)
 
 [Timer]
-OnCalendar=*-*-* 02:00:00
+# 00:30 statt 02:00: Image-Dumps (qemu-img convert ueber NBD) koennen je nach
+# VM-Groesse deutlich laenger als eine Stunde laufen, und backup.sh sichert
+# /data/vms sonst mitten im Schreibzugriff. Der Guard in backup.sh
+# (VM_DUMP_QUIET_MINUTES) ist die zweite Sicherung, nicht die erste.
+OnCalendar=*-*-* 00:30:00
 Persistent=true
 
 [Install]

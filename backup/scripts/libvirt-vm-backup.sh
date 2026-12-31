@@ -159,10 +159,19 @@ dump_running_vm() {
 
   for t in $targets; do
     echo "  dumping $t via NBD (127.0.0.1:$port)"
-    qemu-img convert -p -f raw -O qcow2 \
-      "nbd:127.0.0.1:${port}:exportname=${t}" \
-      "$DUMP_DIR/${d}-${t}.qcow2" ||
+    # Erst nach .partial schreiben und dann umbenennen (rename im selben
+    # Verzeichnis ist atomar): eine angerissene qcow2 nach Job-Abbruch,
+    # Timeout oder Host-Crash wuerde sonst als fertiger Dump im Backup landen.
+    # Der Guard in backup.sh erkennt nur laufende Schreibvorgaenge, keine
+    # liegen gebliebenen Artefakte.
+    if qemu-img convert -p -f raw -O qcow2 \
+        "nbd:127.0.0.1:${port}:exportname=${t}" \
+        "$DUMP_DIR/${d}-${t}.qcow2.partial"; then
+      mv "$DUMP_DIR/${d}-${t}.qcow2.partial" "$DUMP_DIR/${d}-${t}.qcow2"
+    else
       echo "  qemu-img convert fehlgeschlagen fuer $t"
+      rm -f "$DUMP_DIR/${d}-${t}.qcow2.partial"
+    fi
   done
 
   # Pull-Modus-Job beenden: Pull-Backups laufen nicht von selbst aus, ohne
@@ -183,7 +192,15 @@ if [ "$DUMP_IMAGES" = "yes" ]; then
       echo "dumping images of stopped vm: $d"
       for disk in $(virsh domblklist "$d" --name | grep -v "^-"); do
         [ -f "$disk" ] || continue
-        qemu-img convert -O qcow2 "$disk" "$DUMP_DIR/${d}-$(basename "$disk").qcow2"
+        out="$DUMP_DIR/${d}-$(basename "$disk").qcow2"
+        # Wie beim Live-Dump: .partial + rename, damit kein angerissenes Image
+        # als fertiger Dump gesichert wird.
+        if qemu-img convert -O qcow2 "$disk" "$out.partial"; then
+          mv "$out.partial" "$out"
+        else
+          echo "  qemu-img convert fehlgeschlagen fuer $disk"
+          rm -f "$out.partial"
+        fi
       done
     elif [ "$LIVE_BACKUP" = "yes" ]; then
       dump_running_vm "$d"

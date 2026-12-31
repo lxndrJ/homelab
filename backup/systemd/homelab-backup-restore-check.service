@@ -1,14 +1,24 @@
 [Unit]
-Description=Homelab backup restore check (monatlicher Offsite-/Restore-Nachweis)
+Description=Homelab backup restore check (monatlicher Offsite-Nachweis)
 Requires=docker.service
 After=docker.service
 
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/homelab/backup
+# Budget = Wartezeit am flock + eigene Laufzeit (TimeoutStartSec umfasst beides,
+# RuntimeMaxSec= wirkt bei Type=oneshot nicht). Worst case ist ein 15. am
+# Sonntag: check (04:00, 8h) und prune (10:00, 4h) koennen das flock bis ~14:00
+# halten -> 6h Warten + 1-2h eigener Lauf (traefik-Restore, rclone check,
+# Datenpack-Readback).
+TimeoutStartSec=8h
 # flock: gleicher Lock wie backup/check/prune, damit der monatliche Restore-
 # Test nicht in einen laufenden Backup- oder Prune-Lauf greift (restic-Lock).
-ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm backup /scripts/restore-check.sh
+# --name + ExecStopPost: raumt den Container auf, falls systemd die Unit per
+# Timeout beendet (SIGKILL erreicht nur den Compose-Client, nicht den
+# Container in der dockerd-Cgroup).
+ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm --name homelab-backup-restore-check-run backup /scripts/restore-check.sh
+ExecStopPost=/bin/sh -c '/usr/bin/docker rm -f homelab-backup-restore-check-run >/dev/null 2>&1 || true'
 # Restore-Frische als Prometheus-Metrik (node_exporter textfile collector):
 # ohne sie bliebe ein nicht mehr ruecklesbares Offsite-Backup bis zum Ernstfall
 # unsichtbar (Upload-Lauf war ja gruen).

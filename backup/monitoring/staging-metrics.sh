@@ -3,7 +3,10 @@
 # den textfile collector von node_exporter. Laeuft per Cron auf dem Docker-Host
 # (nicht im Container - dort ist nur /data/... gemountet).
 #
-#   0 * * * * root /srv/homelab/backup/monitoring/staging-metrics.sh
+#   0 */6 * * * root /srv/homelab/backup/monitoring/staging-metrics.sh
+#
+# 6-stuendlich reicht: der Wachstums-Alert rechnet mit einem 14-Tage-Fenster,
+# und du -sb weckt die Backup-HDD nicht jede Stunde.
 #
 # Warum: beide Bereiche wachsen, ohne dass der Stack etwas loescht. Das lokale
 # S3-restRepo (S3_STAGING_DIR) ist die Quelle der append-only rclone-Kopie auf

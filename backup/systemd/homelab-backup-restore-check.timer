@@ -2,13 +2,16 @@
 Description=Monthly homelab backup restore check (Offsite-Nachweis)
 
 [Timer]
-# Monatlich am 15. um 06:00 - bewusst nicht sonntags (Check/Prune ab 04:00)
-# und nicht im Backup-Fenster 02:00-05:00. Laeuft trotzdem noch etwas anderes
+# Monatlich am 15. um 08:00 - hinter dem VPS-Pull (05:00, TimeoutStartSec=2h),
+# damit sich die beiden rclone-Laeufe nicht Uplink und Backup-HDD teilen, und
+# ausserhalb des Backup-Fensters 00:30-05:00. Faellt der 15. auf einen Sonntag,
+# kann das flock bis ~14:00 belegt sein (check 04:00 + prune 10:00): dafuer ist
+# TimeoutStartSec=8h in der Unit das Budget. Laeuft trotzdem noch etwas anderes
 # auf dem GDrive-Repo (z. B. ein mehrtaegiger GDrive-Erstlauf), wartet die Unit
 # am flock(/run/lock/homelab-restic.lock), statt mit "repository is already
 # locked" zu scheitern. Manuell nachziehen geht immer:
 #   docker compose run --rm backup /scripts/restore-check.sh
-OnCalendar=*-*-15 06:00:00
+OnCalendar=*-*-15 08:00:00
 Persistent=true
 
 [Install]

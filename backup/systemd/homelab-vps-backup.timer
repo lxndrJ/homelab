@@ -1,8 +1,14 @@
 [Unit]
-Description=Tägl. VPS-Backup (03:30, nach dem Haupt-Backup-Lauf um 03:00)
+Description=Tägl. VPS-Backup (05:00, nach dem Haupt-Backup-Lauf um 03:00)
 
 [Timer]
-OnCalendar=*-*-* 03:30:00
+# 05:00 statt 03:30: der Hauptlauf (5 Upload-Pfade: restic->GDrive,
+# rclone->S3, immich-crypt, Borg x2) laeuft bei groesseren Bestaenden weit
+# ueber 03:30, und beide Jobs teilen sich Uplink und HDD. Bei 03:30 haufen
+# sich dadurch --timeout/Retry-Fehler (note_failure s3-copy/vps-s3-copy).
+# Der VPS-Job braucht kein flock (kein restic); sonntags kann er sich mit
+# check/prune (ab 04:00) ueberschneiden - das ist Bandbreite, kein Lock.
+OnCalendar=*-*-* 05:00:00
 Persistent=true
 
 [Install]

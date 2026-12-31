@@ -38,7 +38,13 @@ note_failure() {
   log "ERROR: Pruefung '$1' fehlgeschlagen - die uebrigen Pruefungen laufen weiter"
 }
 
-WORK_DIR=$(mktemp -d /tmp/restore-check.XXXXXX)
+# Arbeitsverzeichnis fuer Restore- und Byte-Stichproben. Wie bei restore.sh per
+# RESTORE_TMP_DIR auf einen Host-Pfad legbar (/tmp = Container-Writable-Layer,
+# bei knapper Groesse z. B. RESTORE_TMP_DIR=/restore/tmp setzen).
+RESTORE_TMP_DIR="${RESTORE_TMP_DIR:-/tmp}"
+mkdir -p "$RESTORE_TMP_DIR" 2>/dev/null ||
+  die "RESTORE_TMP_DIR nicht anlegbar: $RESTORE_TMP_DIR"
+WORK_DIR=$(mktemp -d "$RESTORE_TMP_DIR/restore-check.XXXXXX")
 # EXIT faengt auch "die" und Abbrueche ein; doppeltes Aufraeumen ist harmlos.
 cleanup() { rm -rf "$WORK_DIR"; }
 trap cleanup EXIT

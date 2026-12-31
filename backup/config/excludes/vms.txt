@@ -1,0 +1,12 @@
+# VM-Image-Dumps (Tag "vms", Quelle /data/vms = DUMP_DIR auf dem KVM-Host).
+#
+# libvirt-vm-backup.sh schreibt qemu-img-Ausgaben als *.partial und benennt sie
+# erst nach Erfolg um; waehrend eines Live-Dumps liegt zusaetzlich scratch-<vm>/
+# mit NBD-Scratch-Dateien im DUMP_DIR. backup.sh ueberspringt den Tag komplett,
+# solange dort noch geschrieben wird (VM_DUMP_QUIET_MINUTES); diese Datei ist
+# die zusaetzliche Absicherung fuer Reste nach einem Absturz des KVM-Hosts.
+# Muster-Stil wie global.txt/immich.txt: ohne "/" wird der Basename auf jeder
+# Ebene gematcht, "**/<dir>/**" fuer Verzeichnisinhalte.
+**/scratch-*/**
+*.scratch
+*.partial

@@ -1,27 +1,33 @@
 [Unit]
 Description=Homelab backup maintenance (GDrive prune)
 Requires=docker.service
+After=docker.service
 # Integritaetspruefung zuerst, dann Prune (beide arbeiten auf dem GDrive-Repo,
 # restic check bricht bei gehaltenem exklusivem Lock ab). After= sortiert die
-# Units nur, wenn beide Jobs in derselben systemd-Transaktion landen - zwei
-# getrennt ausloesende Timer garantieren das nicht. Die zuverlaessige
-# Serialisierung macht deshalb flock unten im ExecStart. Bewusst KEIN
-# Requires=: ein fehlgeschlagener Check soll den Prune nicht blockieren
-# (beide haben eigene Metrik + eigenen Alert).
+# Units nur, wenn beide Jobs in derselben systemd-Transaktion landen - die
+# zuverlaessige Serialisierung macht das flock unten im ExecStart. Bewusst KEIN
+# Requires=: ein fehlgeschlagener Check soll den Prune nicht blockieren (beide
+# haben eigene Metrik + eigenen Alert).
 After=docker.service homelab-backup-check.service
 
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/homelab/backup
+# Budget = Wartezeit am flock + eigene Laufzeit (TimeoutStartSec umfasst beides,
+# RuntimeMaxSec= wirkt bei Type=oneshot nicht). Worst case: check.sh (04:00,
+# TimeoutStartSec=8h) haelt das flock bis 12:00 -> 2h Warten + 2h forget/prune.
+# Der Timer liegt auf 10:00 (nicht 04:00), damit Warten und Laufen sich nicht
+# gegenseitig das Budget auffressen.
+TimeoutStartSec=4h
 # Nur prune.sh - check.sh hat eine eigene Unit (homelab-backup-check.service).
 # Grund: bei zwei ExecStart= in einer oneshot-Unit faellt der zweite Befehl
 # still aus, sobald der erste fehlschlaegt. Ein abgebrochener GDrive-Prune
 # haette so die Integritaetspruefung mitgerissen, ohne dass ein eigener Alert
 # die Ursache zeigt.
-# flock serialisiert alle Laeufe, die das GDrive-restic-Repo anfassen
-# (backup/check/prune/restore-check) - sonst bricht restic mit
-# "repository is already locked" ab. Braucht util-linux auf dem Host.
-ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm backup /scripts/prune.sh
+# --name + ExecStopPost: raumt den Container auf, falls systemd die Unit per
+# Timeout beendet (SIGKILL erreicht nur den Compose-Client).
+ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm --name homelab-backup-prune-run backup /scripts/prune.sh
+ExecStopPost=/bin/sh -c '/usr/bin/docker rm -f homelab-backup-prune-run >/dev/null 2>&1 || true'
 # Maintenance-Frische als Prometheus-Metrik (node_exporter textfile collector):
 # ein still ausbleibender Prune (GDrive-Repo waechst unkontrolliert) wird so
 # sichtbar. Fuer die Integritaetspruefung gilt backup_check_last_success_...

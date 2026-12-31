@@ -31,7 +31,7 @@ Quellen (HDD + nextcloud-VM/Host)
 - Google-Konto mit ausreichendem Kontingent (nur bei aktiviertem GDrive-Ziel)
 - Hetzner-S3-Bucket mit Object Lock **bei Erstellung**, Default-Retention **COMPLIANCE** (mind. 30 Tage für Hiscox CyberClear) und Lifecycle-Regel — komplettes Setup inkl. Gegenprüfung: Abschnitt „S3-Bucket härten"
 - Separater Admin-Zugang für Bucket-Management (Object Lock, Default-Retention, Lifecycle, Bucket-Policy): bei Hetzner das Console-Konto mit domain-unabhängiger 2FA bzw. ein eigenes Projekt für die Backup-Buckets — **nicht** ein zweiter S3-Key im selben Projekt, der automatisch dieselben Rechte hätte (Details: Abschnitt „S3-Bucket härten")
-- AWS CLI v2, einmalig für das Bucket-Setup (`create-bucket`, `put-object-lock-configuration`, `put-bucket-lifecycle-configuration`)
+- S3-API-Tool für das einmalige Bucket-Setup: **MinIO Client (`mc`)** oder AWS CLI v2 — die Hetzner Console kann Object Lock, Default-Retention, Lifecycle und Bucket-Policy **nicht** setzen (beim Anlegen sind dort nur Location/Name/Visibility wählbar)
 
 ## Ersteinrichtung
 
@@ -59,6 +59,10 @@ docker compose run --rm backup /scripts/init.sh
 ### S3-Bucket härten (einmalig): Object Lock, Default-Retention, Lifecycle
 
 Object Lock muss **bei der Bucket-Erstellung** aktiviert werden (nachträglich nicht möglich); Versioning ist dann automatisch aktiv und nicht mehr deaktivierbar. Einmalig mit dem Admin-Zugang ausführen (`ENDPOINT`/Region/`BUCKET` an die eigene Location anpassen: `fsn1`, `nbg1`, `hel1`):
+
+> **Die Hetzner Console reicht dafür nicht.** Beim Anlegen eines Buckets sind dort nur **Location**, **Name/URL** und **Visibility** wählbar — es gibt keinen Object-Lock-Schalter. Da Object Lock nicht nachträglich aktivierbar ist, müsste ein in der Console angelegter Bucket wieder gelöscht und per CLI neu angelegt werden. Auch Default-Retention, Lifecycle und Bucket-Policy sind nur über die S3-API setzbar (Hetzner: „For essential tasks, such as creating a Bucket, you can use the Hetzner Console. For all other features … you need to use our S3-compatible API"). Die Console bleibt nützlich für S3-Credentials, Projekt-/Rechnungs-Themen und zum Ansehen des Buckets — wobei sie einen per Bucket-Policy eingeschränkten Bucket ggf. nicht mehr listen kann.
+>
+> **Zwei Wege, beide von Hetzner dokumentiert:** MinIO Client (`mc`, ein statisches Binary, von Hetzner als Erstes genannt) oder AWS CLI v2. `mc` vermeidet die AWS-CLI-Stolperfalle mit `addressing_style` in `~/.aws/config`.
 
 ```bash
 cd backup
@@ -96,6 +100,30 @@ VID=$(aws s3api list-object-versions --bucket "$BUCKET" --endpoint-url "$ENDPOIN
 aws s3api delete-object --bucket "$BUCKET" --endpoint-url "$ENDPOINT" \
   --key _smoke/smoke.txt --version-id "$VID"   # erwartet: AccessDenied
 ```
+
+**Alternativ mit dem MinIO Client (`mc`)** — dieselben Schritte, ein statisches Binary, von Hetzner als erster Weg dokumentiert:
+
+```bash
+mc alias set hetzner "$ENDPOINT" <ACCESS_KEY> <SECRET_KEY>
+
+# 1. Bucket MIT Object Lock anlegen (Versioning ist danach automatisch an)
+mc mb hetzner/"$BUCKET" --with-lock --region fsn1
+
+# 2. Default-Retention COMPLIANCE, 30 Tage
+mc retention set COMPLIANCE "30d" --default hetzner/"$BUCKET"
+
+# 3. Gegenprüfen (Object-Lock-Status, Default-Retention, Lifecycle)
+mc stat hetzner/"$BUCKET"
+mc retention info --json --default hetzner/"$BUCKET"
+
+# 4. Lifecycle: dieselbe JSON-Datei wie beim AWS-Weg (Import liest stdin)
+mc ilm rule import hetzner/"$BUCKET" < monitoring/s3-lifecycle.json
+mc ilm rule ls hetzner/"$BUCKET"
+```
+
+Der Smoke-Test aus Schritt 5 oben gilt unverändert (Object Lock wirkt bucket-weit, nicht pro Tool); die Retention eines Objekts zeigt `mc retention info hetzner/"$BUCKET"/_smoke/smoke.txt`.
+
+**Vorsicht bei `mc ilm rule add`:** Die Kurzform `--expire-days N` löscht **aktuelle** Objekte nach N Tagen — für ein Backup fatal. Für diesen Stack nur die JSON-Datei importieren, sie enthält ausschließlich `NoncurrentVersionExpiration`, `AbortIncompleteMultipartUpload` und `ExpiredObjectDeleteMarker`. Wer die Regeln einzeln setzen will: `mc ilm rule add --noncurrent-expire-days 35 hetzner/"$BUCKET"` und `mc ilm rule add --expire-delete-marker hetzner/"$BUCKET"` — `AbortIncompleteMultipartUpload` deckt die Kurzform nicht ab, dafür beim JSON-Import bleiben.
 
 Gilt genauso für den VPS-Bucket `homelab-vps` (Präfix `strato/`).
 

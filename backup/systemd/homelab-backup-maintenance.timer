@@ -1,7 +1,10 @@
 [Unit]
-Description=Weekly homelab backup maintenance (prune + check)
+Description=Weekly homelab backup maintenance (GDrive prune, nach dem Integritaetscheck)
 
 [Timer]
+# Gleiche Minute wie homelab-backup-check.timer; die Prune-Unit ist per
+# After=homelab-backup-check.service dahinter sortiert und beide laufen unter
+# flock(/run/lock/homelab-restic.lock).
 OnCalendar=Sun *-*-* 04:00:00
 Persistent=true
 

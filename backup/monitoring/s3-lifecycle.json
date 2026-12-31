@@ -1,0 +1,23 @@
+{
+  "Rules": [
+    {
+      "ID": "homelab-noncurrent-after-object-lock",
+      "Status": "Enabled",
+      "Prefix": "",
+      "NoncurrentVersionExpiration": {
+        "NoncurrentDays": 35
+      },
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 7
+      }
+    },
+    {
+      "ID": "homelab-expired-delete-markers",
+      "Status": "Enabled",
+      "Prefix": "",
+      "Expiration": {
+        "ExpiredObjectDeleteMarker": true
+      }
+    }
+  ]
+}

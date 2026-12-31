@@ -82,7 +82,29 @@ groups:
           summary: "Keine Ansible-Export-Metrik vorhanden"
           description: "homelab-ansible-export.service hat noch nie eine Metrik geschrieben - Timer aktiv?"
 
-      # --- Maintenance (prune + check, sonntags 04:00) ---
+      # --- Maintenance: Integritätscheck + GDrive-Prune (sonntags 04:00, getrennte Units) ---
+      # check.sh und prune.sh laufen in EIGENEN Units mit eigener Metrik: bei
+      # zwei ExecStart= in einer oneshot-Unit fällt der zweite Befehl still
+      # aus, sobald der erste fehlschlägt (ein abgebrochener GDrive-Prune
+      # hätte die Integritätsprüfung mitgerissen).
+
+      - alert: BackupCheckTooOld
+        expr: time() - backup_check_last_success_timestamp_seconds > 691200
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "Repo-Integritätscheck älter als 8 Tage"
+          description: "homelab-backup-check.timer ist nicht erfolgreich gelaufen - entweder wurde check.sh (restic check --read-data-subset=5%) gar nicht ausgeführt, oder es hat Repo-Korruption gefunden. Beides heißt: im Ernstfall ist nicht sicher, ob die Repos lesbar sind. journalctl -u homelab-backup-check.service"
+
+      - alert: BackupCheckNeverRan
+        expr: absent(backup_check_last_success_timestamp_seconds)
+        for: 8d
+        labels:
+          severity: warning
+        annotations:
+          summary: "Keine Integritätscheck-Metrik vorhanden"
+          description: "homelab-backup-check.service hat noch nie eine Metrik geschrieben - Unit/Timer installiert (backup/systemd/homelab-backup-check.*)?"
 
       - alert: BackupMaintenanceTooOld
         expr: time() - backup_maintenance_last_success_timestamp_seconds > 691200
@@ -90,8 +112,8 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "Backup-Maintenance älter als 8 Tage"
-          description: "prune.sh/check.sh sind seit über einer Woche nicht erfolgreich gelaufen - Repo-Integrität wird nicht mehr geprüft (restic check) und das GDrive-Repo wächst unkontrolliert."
+          summary: "GDrive-Prune älter als 8 Tage"
+          description: "prune.sh ist seit über einer Woche nicht erfolgreich gelaufen - das GDrive-Repo wächst unkontrolliert (KEEP_*-Retention greift nicht). Bei BACKUP_TARGET_GDRIVE=no beendet prune.sh sich erfolgreich (stiller Skip), die Metrik wird also weiter geschrieben und dieser Alert feuert nicht."
 
       - alert: BackupMaintenanceNeverRan
         expr: absent(backup_maintenance_last_success_timestamp_seconds)
@@ -101,6 +123,30 @@ groups:
         annotations:
           summary: "Keine Maintenance-Metrik vorhanden"
           description: "homelab-backup-maintenance.service hat noch nie eine Metrik geschrieben - Timer aktiv?"
+
+      # --- Restore-/Offsite-Nachweis (monatlich, restore-check.sh) ---
+      # Beantwortet die Frage, die BackupTooOld nicht beantworten kann: Kommen
+      # die Daten aus den externen Kopien zurück? (echter Restore aus GDrive
+      # mit restic --verify, Vollständigkeit aller Offsite-Kopien,
+      # Byte-Vergleich von Stichproben aus S3, Readback durch immich-crypt)
+
+      - alert: RestoreCheckTooOld
+        expr: time() - restore_check_last_success_timestamp_seconds > 3456000
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kein erfolgreicher Restore-/Offsite-Test seit über 40 Tagen"
+          description: "homelab-backup-restore-check.timer ist nicht erfolgreich gelaufen (Turnus: monatlich). Eine Prüfung ist fehlgeschlagen oder der Lauf kam nie zustande - ohne diesen Nachweis ist unklar, ob GDrive/S3/immich-crypt/AIO-Borg zurücklesbar sind. journalctl -u homelab-backup-restore-check.service"
+
+      - alert: RestoreCheckNeverRan
+        expr: absent(restore_check_last_success_timestamp_seconds)
+        for: 35d
+        labels:
+          severity: warning
+        annotations:
+          summary: "Keine Restore-Check-Metrik vorhanden"
+          description: "homelab-backup-restore-check.service hat noch nie eine Metrik geschrieben - Unit/Timer installiert (backup/systemd/homelab-backup-restore-check.*)?"
 
       # --- VPS-Pull-Backup (Strato, täglich 03:30) ---
 
@@ -121,3 +167,39 @@ groups:
         annotations:
           summary: "Keine VPS-Backup-Metrik vorhanden"
           description: "homelab-vps-backup.service hat noch nie eine Metrik geschrieben - Timer aktiv? VPS_STRATO_SSH in der .env gesetzt (leer = stiller Skip)?"
+
+      # --- Staging-Wachstum (monitoring/staging-metrics.sh, Host-Cron) ---
+      # Das lokale S3-restRepo wird nie gepruned (es ist die Quelle der
+      # append-only rclone-Kopie auf den Object-Lock-Bucket), das VPS-Staging
+      # ist ein rsync-Spiegel. Ohne diese Metrik fällt das Wachstum erst auf,
+      # wenn /srv voll ist und der nächtliche Lauf scheitert.
+      # Annahme: die Staging-Bereiche liegen auf dem Host, dessen node_exporter
+      # auch mountpoint="/srv" liefert (Defaults aus .env.example). on(instance)
+      # ist Pflicht, sonst vergleicht PromQL die vollen Label-Mengen (path/fs
+      # links, device/fstype/mountpoint rechts) und die Regel feuert nie;
+      # group_left(), weil links mehrere Serien pro Instanz liegen (ein Bereich
+      # je Pfad). Zieht das Staging auf ein anderes Dateisystem um, muss der
+      # mountpoint hier angepasst werden - das fs-Label von
+      # backup_staging_bytes{path,fs} zeigt in Grafana, wo die Bereiche wirklich
+      # liegen, und BackupStagingMetricsMissing meldet ganz fehlende Serien.
+
+      - alert: BackupStagingOutgrowsDisk
+        expr: |
+          (predict_linear(backup_staging_bytes[14d], 30*86400) - backup_staging_bytes)
+            > on(instance) group_left() node_filesystem_avail_bytes{mountpoint="/srv"}
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Backup-Staging wächst schneller als freier Platz auf /srv (~30 Tage)"
+          description: "Bei aktuellem Trend braucht dieser Staging-Bereich in 30 Tagen mehr Platz, als auf /srv frei ist ({{ $labels.path }}). Optionen: DUMP_IMAGES einschränken, S3_STAGING_DIR auf eine eigene Platte verlegen (.env-Pfad + Compose-Mount, danach mountpoint in dieser Regel anpassen), LV erweitern. Achtung: das Hetzner-Bucket wächst ebenfalls append-only (1-TB-Inklusivkontingent gilt für ALLE Buckets des Accounts) - manuell mit 'rclone size hetzner:homelab-backups' prüfen, dafür gibt es keine API-Metrik."
+
+      - alert: BackupStagingMetricsMissing
+        expr: absent(backup_staging_total_bytes)
+        for: 2d
+        labels:
+          severity: warning
+        annotations:
+          summary: "Keine Staging-Metriken vorhanden"
+          description: "monitoring/staging-metrics.sh schreibt nichts in den textfile collector - Cron auf dem Docker-Host aktiv, ENV_FILE/OUT_DIR korrekt, Staging-Verzeichnisse vorhanden?"
+

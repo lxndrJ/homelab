@@ -20,8 +20,20 @@ endpoint = https://fsn1.your-objectstorage.com
 # Die Backup-Skripte setzen diese Flags ebenfalls; fuer manuelle rclone-Copys nach S3.
 object_lock_mode = COMPLIANCE
 object_lock_retain_until_date = 30d
-# Backup-Key nur upload/read; Loeschen und Bucket-Management mit separatem
-# Admin-Zugang (domain-unabhaengige 2FA) vornehmen.
+# WICHTIG: Hetzner-S3-Keys gelten standardmaessig projektweit fuer ALLE
+# Buckets - mit Lese- UND Schreibrechten (kein IAM). "Backup-Key nur
+# upload/read" entsteht nicht von selbst, sondern nur per separatem Projekt
+# oder getesteter Bucket Policy (README, "S3-Bucket haerten"). Die garantierte
+# Loeschsperre ist Object Lock COMPLIANCE: Bucket beim Erstellen damit anlegen,
+# Default-Retention setzen und gegenpruefen.
+# Niemals "rclone sync --delete", "rclone purge" oder "rclone delete" auf
+# diesem Bucket: ein DELETE ohne Version-ID erzeugt bei Hetzner einen
+# Delete-Marker und gilt als ERFOLG, waehrend die gesperrten Daten physisch
+# bleiben - der Restore bricht trotzdem (README, "Delete-Marker-Falle").
+# Auf den Lock-Bucket gehoert nur "rclone copy" ohne --delete (so machen es
+# backup.sh und vps-backup.sh).
+# Niemals disable_checksum = true setzen: Object-Lock-Uploads brauchen den
+# Content-MD5-Header, den rclone sonst nicht mitschickt.
 
 # Immich-Fotos: verschluesselte Direktkopie nach S3 (kein restic-Staging).
 # Der Ziel-Pfad steht hier in 'remote', die Skripte kopieren nur auf

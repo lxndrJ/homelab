@@ -6,6 +6,9 @@ After=docker.service
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/homelab/backup
-ExecStart=/usr/bin/docker compose run --rm backup /scripts/backup.sh
+# flock serialisiert den Lauf gegen check/prune/restore-check (alle arbeiten
+# auf dem GDrive-restic-Repo; restic bricht bei gehaltenem Lock ab). Braucht
+# util-linux auf dem Host (/usr/bin/flock).
+ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm backup /scripts/backup.sh
 # Backup-Frische als Prometheus-Metrik (node_exporter textfile collector)
 ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "backup_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-backup.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-backup.prom'

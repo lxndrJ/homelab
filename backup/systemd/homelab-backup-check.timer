@@ -1,0 +1,13 @@
+[Unit]
+Description=Weekly homelab backup integrity check (restic check, vor dem Prune)
+
+[Timer]
+# Gleiche Minute wie homelab-backup-maintenance.timer; die Prune-Unit ist per
+# After=homelab-backup-check.service dahinter sortiert, und beide laufen unter
+# flock(/run/lock/homelab-restic.lock) - After= allein wuerde nicht greifen,
+# wenn die beiden Timer in getrennten Transaktionen starten.
+OnCalendar=Sun *-*-* 04:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

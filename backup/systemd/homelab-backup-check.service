@@ -1,0 +1,18 @@
+[Unit]
+Description=Homelab backup repository integrity check (restic check)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/homelab/backup
+# flock serialisiert alle Laeufe, die das GDrive-restic-Repo anfassen
+# (backup/check/prune/restore-check): restic bricht sonst mit "repository is
+# already locked" ab, wenn sich taeglicher Lauf und Wochen-/Monatsjob
+# ueberschneiden. Braucht util-linux auf dem Host (/usr/bin/flock).
+ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm backup /scripts/check.sh
+# Eigene Unit + eigene Metrik (nicht zusammen mit prune.sh in einer Unit):
+# bei zwei ExecStart= in einer oneshot-Unit wird der zweite Befehl NICHT
+# ausgefuehrt, sobald der erste fehlschlaegt. Ein abgebrochener GDrive-Prune
+# liess so die Integritaetspruefung still ausfallen.
+ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "backup_check_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-backup-check.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-backup-check.prom'

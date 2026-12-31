@@ -1,4 +1,5 @@
 .env
 config/rclone.conf
 config/restic-password
+config/ssh-vps/
 *.log

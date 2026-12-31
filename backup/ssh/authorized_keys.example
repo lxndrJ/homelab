@@ -1,0 +1,12 @@
+# Vorlage für ~/.ssh/authorized_keys auf den Backup-Zielen.
+# Eine Zeile pro Key; Optionen VOR dem Key-Typ. Platzhalter ersetzen:
+#   <ABSANDER-IP>  = Public IP des Homelab (VPS-Ziele) bzw. LAN-IP der
+#                    Backup-VM (LAN-Ziele); bei dynamischer IP DynDNS-Name.
+#   AAAA...        = Public Key (ssh-keygen ... .pub)
+#
+# Pull-Key Strato-VPS (vps-backup.sh): restrict + from; optional Forced
+# Command (siehe README.md, Abschnitt 1) - dann command="..." ergänzen.
+restrict,from="<ABSANDER-IP>" ssh-ed25519 AAAA... homelab-vps-pull
+#
+# Ansible-Export-User (VMs/KVM-Host/Relay): kein PTY/Forwarding, nur sudo rsync
+restrict,from="<ABSANDER-IP>" ssh-ed25519 AAAA... homelab-ansible-export

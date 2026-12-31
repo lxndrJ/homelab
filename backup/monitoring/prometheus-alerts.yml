@@ -101,3 +101,23 @@ groups:
         annotations:
           summary: "Keine Maintenance-Metrik vorhanden"
           description: "homelab-backup-maintenance.service hat noch nie eine Metrik geschrieben - Timer aktiv?"
+
+      # --- VPS-Pull-Backup (Strato, täglich 03:30) ---
+
+      - alert: VpsBackupTooOld
+        expr: time() - vps_backup_last_success_timestamp_seconds > 90000
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "VPS-Backup älter als 25 h"
+          description: "homelab-vps-backup.timer ist nicht erfolgreich gelaufen (SSH zum Strato-VPS, rsync, Umami-Dump oder S3-Copy fehlgeschlagen?). Ghost-/Umami-Dumps und Stack-Configs fehlen im aktuellen Backup."
+
+      - alert: VpsBackupNeverRan
+        expr: absent(vps_backup_last_success_timestamp_seconds)
+        for: 26h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Keine VPS-Backup-Metrik vorhanden"
+          description: "homelab-vps-backup.service hat noch nie eine Metrik geschrieben - Timer aktiv? VPS_STRATO_SSH in der .env gesetzt (leer = stiller Skip)?"

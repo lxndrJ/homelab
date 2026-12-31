@@ -1,0 +1,12 @@
+[Unit]
+Description=Homelab VPS-Backup (Strato-Pull -> Hetzner-Bucket homelab-vps)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/homelab/backup
+ExecStart=/usr/bin/docker compose run --rm backup /scripts/vps-backup.sh
+# Backup-Frische als Prometheus-Metrik (node_exporter textfile collector) -
+# ohne sie faellt ein still fehlgeschlagener VPS-Pull nicht auf.
+ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "vps_backup_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-vps-backup.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-vps-backup.prom'

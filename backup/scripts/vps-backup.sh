@@ -45,6 +45,16 @@ note_failure() {
   log "ERROR: Ziel '$1' fehlgeschlagen - die uebrigen Schritte laufen weiter"
 }
 
+# Eigenes Bandbreiten-Limit fuer diesen Job: der VPS-Pull (05:00) teilt sich
+# Uplink und Backup-HDD mit dem Hauptlauf (03:00) und sonntags mit check/prune.
+# --bwlimit HINTER $RCLONE_NET_FLAGS gesetzt, damit es ein global gesetztes
+# RCLONE_BWLIMIT ueberschreibt (bei rclone gewinnt das letzte Flag).
+# Unquoted verwenden: VPS_BWLIMIT_FLAGS (0 oder 1 Argumente)
+VPS_BWLIMIT_FLAGS=""
+if [ -n "${VPS_RCLONE_BWLIMIT:-}" ]; then
+  VPS_BWLIMIT_FLAGS="--bwlimit $VPS_RCLONE_BWLIMIT"
+fi
+
 mkdir -p "$STAGING"
 
 # --- Umami-Postgres-Dump on-demand (Ghost-MySQL kommt aus offenba/backup) ---
@@ -73,7 +83,7 @@ done
 # --- Aufs separate Object-Lock-Bucket kopieren (append-only, kein Loeschen) ---
 log "copying VPS staging to $VPS_S3_DEST"
 rclone copy "$STAGING" "$VPS_S3_DEST" \
-  --create-empty-src-dirs $S3_LOCK_FLAGS $RCLONE_NET_FLAGS ||
+  --create-empty-src-dirs $S3_LOCK_FLAGS $RCLONE_NET_FLAGS $VPS_BWLIMIT_FLAGS ||
   note_failure vps-s3-copy
 
 if [ -n "$FAILURES" ]; then

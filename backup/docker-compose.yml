@@ -28,6 +28,12 @@ services:
       S3_OBJECT_LOCK_DAYS: "${S3_OBJECT_LOCK_DAYS:-30}"
       IMMICH_S3_CRYPT_REMOTE: "${IMMICH_S3_CRYPT_REMOTE:-immich-crypt}"
       RCLONE_BWLIMIT: "${RCLONE_BWLIMIT:-}"
+      # Eigenes Limit fuer den VPS-Pull (ueberschreibt RCLONE_BWLIMIT dort).
+      VPS_RCLONE_BWLIMIT: "${VPS_RCLONE_BWLIMIT:-}"
+      # Temporaeres Verzeichnis fuer restore.sh s3 und restore-check.sh
+      # (Default /tmp = Container-Writable-Layer; fuer grosse Restores z. B.
+      # /restore/tmp, das rw gemountete RESTORE_DIR).
+      RESTORE_TMP_DIR: "${RESTORE_TMP_DIR:-/tmp}"
       RESTORE_CHECK_TAG: "${RESTORE_CHECK_TAG:-traefik}"
       RESTORE_CHECK_S3_PACKS: "${RESTORE_CHECK_S3_PACKS:-1}"
       RESTORE_CHECK_HEAD_BYTES: "${RESTORE_CHECK_HEAD_BYTES:-64k}"

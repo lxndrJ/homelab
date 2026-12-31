@@ -6,18 +6,19 @@ After=docker.service
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/homelab/backup
-# Timeout-Begrenzung wie in homelab-backup.service (RuntimeMaxSec wirkt bei
-# Type=oneshot nicht): ein Haenger darf das flock nicht unbegrenzt halten.
-# 5 % -> 1 % der Daten beider Repos lesen dauert je nach Bestand und
-# GDrive-Anbindung; RESTIC_CHECK_SUBSET ist per .env anpassbar.
-TimeoutStartSec=3h
-# flock serialisiert alle Laeufe, die das GDrive-restic-Repo anfassen
-# (backup/check/prune/restore-check): restic bricht sonst mit "repository is
-# already locked" ab, wenn sich taeglicher Lauf und Wochen-/Monatsjob
-# ueberschneiden. Braucht util-linux auf dem Host (/usr/bin/flock).
-ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm backup /scripts/check.sh
+# Budget = Wartezeit am flock + eigene Laufzeit, denn TimeoutStartSec umfasst
+# beides (RuntimeMaxSec= wirkt bei Type=oneshot nicht). Worst case: der
+# Tageslauf (03:00, TimeoutStartSec=7h) haelt das flock bis 10:00, dazu 3h
+# eigene Laufzeit (RESTIC_CHECK_SUBSET=1% beider Repos) -> 8h.
 # Eigene Unit + eigene Metrik (nicht zusammen mit prune.sh in einer Unit):
 # bei zwei ExecStart= in einer oneshot-Unit wird der zweite Befehl NICHT
 # ausgefuehrt, sobald der erste fehlschlaegt. Ein abgebrochener GDrive-Prune
 # liess so die Integritaetspruefung still ausfallen.
+TimeoutStartSec=8h
+# flock serialisiert alle Laeufe, die das GDrive-restic-Repo anfassen
+# (backup/check/prune/restore-check). --name + ExecStopPost raumen den
+# Container auf, falls systemd die Unit per Timeout beendet (SIGKILL erreicht
+# nur den Compose-Client, nicht den Container in der dockerd-Cgroup).
+ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm --name homelab-backup-check-run backup /scripts/check.sh
+ExecStopPost=/bin/sh -c '/usr/bin/docker rm -f homelab-backup-check-run >/dev/null 2>&1 || true'
 ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "backup_check_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-backup-check.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-backup-check.prom'

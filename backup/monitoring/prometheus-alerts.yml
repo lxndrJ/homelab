@@ -11,7 +11,7 @@ groups:
           severity: critical
         annotations:
           summary: "Backup älter als 24 h"
-          description: "Der letzte erfolgreiche Backup-Lauf (GDrive, S3-restic-Kopie und Nextcloud-Borg-Kopie) liegt mehr als 24 h zurück. Ursachen: Timer gebrochen, rclone-Token/S3-Key abgelaufen, Volume voll, TimeoutStartSec=6h hat einen Hänger beendet (flock ist dann wieder frei), oder der Lauf meldet Einzelfehler - im Journal stehen die note_failure-Namen (u. a. vm-dump-laeuft, aio-borg-empty, immich-db-dump, paperless-export)."
+          description: "Der letzte erfolgreiche Backup-Lauf (GDrive, S3-restic-Kopie und Nextcloud-Borg-Kopie) liegt mehr als 24 h zurück. Ursachen: Timer gebrochen, rclone-Token/S3-Key abgelaufen, Volume voll, TimeoutStartSec=7h hat einen Hänger beendet (flock ist dann wieder frei, ExecStopPost räumt den Container auf), oder der Lauf meldet Einzelfehler - im Journal stehen die note_failure-Namen (u. a. <tag>-empty für einen leeren Mount, vm-dump-laeuft, aio-borg-empty, immich-db-dump, paperless-export)."
 
       - alert: BackupNeverRan
         expr: absent(backup_last_success_timestamp_seconds)
@@ -42,7 +42,7 @@ groups:
           summary: "Images-Pool zu 90 % voll"
           description: "VMs können bei vollem Pool einfrieren (I/O error). Sofort Platz schaffen."
 
-      # --- Vorstufen des Backup-Laufs (VM-Dump 02:00, Ansible-Export 02:30) ---
+      # --- Vorstufen des Backup-Laufs (VM-Dump 00:30, Ansible-Export 02:30) ---
       # Beide liefern nur "optionale" restic-Tags: ohne diese Metriken bleibt ein
       # stiller Ausfall unsichtbar, bis ein Restore die VM-Configs vermisst.
 

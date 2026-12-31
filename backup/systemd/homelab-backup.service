@@ -6,18 +6,23 @@ After=docker.service
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/homelab/backup
-# Type=oneshot hat standardmaessig KEIN Start-Timeout-Limit, und RuntimeMaxSec=
-# wirkt bei oneshot laut systemd.service(5) ausdruecklich nicht. Ein haengender
-# restic-/rclone-Aufruf wuerde deshalb Unit UND flock unbegrenzt halten und
-# alle Folge-Laeufe (taeglich/woechentlich/monatlich) blockieren - sichtbar
-# waere nur BackupTooOld. TimeoutStartSec beendet die Unit, flock wird frei,
-# die Frische-Metrik fehlt -> Alert. Wert muss ueber dem laengsten
-# erwartbaren Lauf liegen (GDrive-Erstlauf ueber mehrere Naechte: Timer
-# stoppen und manuell fahren, siehe README).
-TimeoutStartSec=6h
-# flock serialisiert den Lauf gegen check/prune/restore-check (alle arbeiten
-# auf dem GDrive-restic-Repo; restic bricht bei gehaltenem Lock ab). Braucht
-# util-linux auf dem Host (/usr/bin/flock).
-ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm backup /scripts/backup.sh
+# Type=oneshot hat standardmaessig KEIN Start-Timeout, und RuntimeMaxSec= wirkt
+# bei oneshot laut systemd.service(5) ausdruecklich nicht ("use TimeoutStartSec=
+# to limit their activation"). Ein haengender restic-/rclone-Aufruf wuerde
+# deshalb Unit UND flock unbegrenzt halten und alle Folge-Laeufe blockieren -
+# sichtbar waere nur BackupTooOld.
+# Budget = Wartezeit am flock + eigene Laufzeit. Der Tageslauf wartet praktisch
+# nie (Check/Prune/Restore-Check liegen ausserhalb des Backup-Fensters):
+# 6h Lauf + 1h Reserve. Fuer den mehrnaechtigen GDrive-Erstlauf reicht das
+# NICHT - Timer stoppen und manuell fahren (README, "GDrive-Tagesquota").
+TimeoutStartSec=7h
+# flock serialisiert gegen check/prune/restore-check (alle arbeiten auf dem
+# GDrive-restic-Repo; restic bricht bei gehaltenem Lock ab). Braucht util-linux.
+# --name + ExecStopPost: wenn systemd die Unit per Timeout beendet, erreicht
+# SIGKILL nur den Compose-Client - der Container liegt in der dockerd-Cgroup,
+# nicht in der Unit-Cgroup, und wuerde als Waise weiterschreiben, waehrend der
+# naechste Lauf "restic unlock --remove-all" ausfuehrt.
+ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm --name homelab-backup-run backup /scripts/backup.sh
+ExecStopPost=/bin/sh -c '/usr/bin/docker rm -f homelab-backup-run >/dev/null 2>&1 || true'
 # Backup-Frische als Prometheus-Metrik (node_exporter textfile collector)
 ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "backup_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-backup.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-backup.prom'

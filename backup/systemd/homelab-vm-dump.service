@@ -25,6 +25,12 @@ Environment=FREEZE=yes
 # Namen zuweisen und die restlichen als eigene (ungueltige) Zuweisungen
 # verwerfen (systemd-analyze verify meldet das).
 Environment="DOMAINS=monitor-vm gpu-vm storj-vm"
+# Type=oneshot hat kein Start-Timeout (und RuntimeMaxSec= wirkt bei oneshot
+# nicht): ein haengendes virsh/qemu-img wuerde die Unit unbegrenzt aktiv halten
+# und jeder Folgetag faellt aus. 4h ab 00:30 laesst Luft bis zum Backup 03:00;
+# dauert der Dump laenger, greift der Guard in backup.sh (vm-dump-laeuft) und
+# das Limit muss hier angepasst werden.
+TimeoutStartSec=4h
 ExecStart=/srv/homelab/backup/scripts/libvirt-vm-backup.sh
 # Export-Frische als Prometheus-Metrik (node_exporter textfile collector auf
 # dem KVM-Host) - ohne sie faellt ein still fehlgeschlagener Export nicht auf.

@@ -36,6 +36,15 @@ backup_source_all() {
     return 0
   fi
   if [ -z "$(ls -A "$src" 2>/dev/null)" ]; then
+    # Leeres Verzeichnis bei einer critical-Quelle ist praktisch immer ein
+    # ausgehaengter/kaputter Mount - ohne Meldung ginge die Quelle still
+    # verloren (derselbe Fall wie aio-borg-empty). Optionale Quellen
+    # (baukasten-queue, vm-config, vms) duerfen dagegen leer sein.
+    if [ "$critical" = "critical" ]; then
+      log "CRITICAL source ist leer: $src (Tag '$tag', Mount pruefen)"
+      note_failure "$tag-empty"
+      return 0
+    fi
     log "skip $src (Tag '$tag', Verzeichnis leer)"
     return 0
   fi
@@ -70,17 +79,29 @@ backup_source_all traefik /data/traefik critical
 backup_source_all vm-config /data/vm-config optional
 
 # --- VM-Image-Dumps: nur sichern, wenn der Export-Job fertig ist --------------
-# libvirt-vm-backup.sh schreibt qemu-img-Ausgaben direkt nach DUMP_DIR (kein
-# temp+rename) und legt waehrend des Laufs scratch-<vm>/ mit NBD-Scratch-Dateien
-# an. Ein Backup mitten im Lauf wuerde eine angerissene qcow2 sichern, ohne dass
-# irgendetwas es meldet: 'vms' ist nur ein optionales Tag, und die
-# vm_dump-Frische-Metrik wird erst nach Job-Ende geschrieben. Deshalb hier die
-# Pruefung, ob in DUMP_DIR noch geschrieben wird (Datei oder scratch-Verzeichnis
-# juenger als VM_DUMP_QUIET_MINUTES). Erste Sicherung ist der fruehe Timer
-# (00:30), diese Pruefung ist die zweite.
+# libvirt-vm-backup.sh schreibt qemu-img-Ausgaben nach DUMP_DIR (als .partial +
+# atomarer rename) und legt waehrend des Laufs scratch-<vm>/ mit NBD-Scratch-
+# Dateien an. Ein Backup mitten im Lauf wuerde eine unvollstaendige qcow2
+# sichern, ohne dass irgendetwas es meldet: 'vms' ist nur ein optionales Tag,
+# und die vm_dump-Frische-Metrik wird erst nach Job-Ende geschrieben.
+# -maxdepth 2 ist Pflicht: die mtime eines scratch-<vm>/-Verzeichnisses aendert
+# sich nur beim Anlegen/Loeschen von Eintraegen - geschrieben wird in die
+# .scratch-Dateien eine Ebene tiefer.
+# Erste Sicherung ist der fruehe Timer (00:30), diese Pruefung die zweite.
+# Die mtimes kommen per NFS vom KVM-Host: Uhren muessen synchron sein (NTP),
+# sonst ist der Guard zu lasch (KVM-Host hinter Docker-Host) oder zu streng.
+VM_DUMP_QUIET_MINUTES="${VM_DUMP_QUIET_MINUTES:-10}"
+case "$VM_DUMP_QUIET_MINUTES" in
+  ''|*[!0-9]*)
+    # Nicht-numerischer Wert liesse find -mmin abbrechen; 2>/dev/null wuerde
+    # den Fehler schlucken und der Guard waere still ausser Kraft (fail-open).
+    log "WARN VM_DUMP_QUIET_MINUTES ungueltig ('$VM_DUMP_QUIET_MINUTES') - Guard nutzt 10 Minuten"
+    VM_DUMP_QUIET_MINUTES=10
+    ;;
+esac
 if [ -d /data/vms ] &&
-   [ -n "$(find /data/vms -maxdepth 1 -mmin -"${VM_DUMP_QUIET_MINUTES:-10}" 2>/dev/null | head -n 1)" ]; then
-  log "CRITICAL VM-Dump laeuft noch (Eintrag in /data/vms juenger als ${VM_DUMP_QUIET_MINUTES:-10} min) - Tag 'vms' wird uebersprungen"
+   [ -n "$(find /data/vms -maxdepth 2 -mmin -"$VM_DUMP_QUIET_MINUTES" 2>/dev/null | head -n 1)" ]; then
+  log "CRITICAL VM-Dump laeuft noch (Eintrag in /data/vms juenger als $VM_DUMP_QUIET_MINUTES min) - Tag 'vms' wird uebersprungen"
   note_failure vm-dump-laeuft
 else
   backup_source_all vms /data/vms optional

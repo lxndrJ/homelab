@@ -28,4 +28,6 @@ kvm-host     ansible_host=192.168.1.1 ansible_user=root
 relay-vm     ansible_host=203.0.113.20 ansible_user=export ansible_become=true ansible_become_method=sudo
 
 [pve_vms:vars]
-export_root=/srv/vm-backups/ansible
+# export_root steht bewusst NICHT hier: site.yml setzt es als Play-Variable für
+# alle Gruppen (pve_vms, kvm_host, vps). Eine zusätzliche Definition hier hätte
+# nur für pve_vms gegolten und wäre von der Play-Variable überschrieben worden.

@@ -68,7 +68,23 @@ backup_source_all n8n /data/n8n critical
 backup_source_all baukasten-queue /data/baukasten-queue optional
 backup_source_all traefik /data/traefik critical
 backup_source_all vm-config /data/vm-config optional
-backup_source_all vms /data/vms optional
+
+# --- VM-Image-Dumps: nur sichern, wenn der Export-Job fertig ist --------------
+# libvirt-vm-backup.sh schreibt qemu-img-Ausgaben direkt nach DUMP_DIR (kein
+# temp+rename) und legt waehrend des Laufs scratch-<vm>/ mit NBD-Scratch-Dateien
+# an. Ein Backup mitten im Lauf wuerde eine angerissene qcow2 sichern, ohne dass
+# irgendetwas es meldet: 'vms' ist nur ein optionales Tag, und die
+# vm_dump-Frische-Metrik wird erst nach Job-Ende geschrieben. Deshalb hier die
+# Pruefung, ob in DUMP_DIR noch geschrieben wird (Datei oder scratch-Verzeichnis
+# juenger als VM_DUMP_QUIET_MINUTES). Erste Sicherung ist der fruehe Timer
+# (00:30), diese Pruefung ist die zweite.
+if [ -d /data/vms ] &&
+   [ -n "$(find /data/vms -maxdepth 1 -mmin -"${VM_DUMP_QUIET_MINUTES:-10}" 2>/dev/null | head -n 1)" ]; then
+  log "CRITICAL VM-Dump laeuft noch (Eintrag in /data/vms juenger als ${VM_DUMP_QUIET_MINUTES:-10} min) - Tag 'vms' wird uebersprungen"
+  note_failure vm-dump-laeuft
+else
+  backup_source_all vms /data/vms optional
+fi
 
 # --- Paperless-Export (document_exporter, enthaelt DB-Inhalte) ---
 # Der Export ist die DB-Sicherung von Paperless. Ohne ihn fehlt im Restore
@@ -123,6 +139,12 @@ fi
 if [ ! -d /data/aio-borg ]; then
   log "CRITICAL AIO-Borg-Repo fehlt: /data/aio-borg"
   note_failure aio-borg
+elif [ -z "$(ls -A /data/aio-borg 2>/dev/null)" ]; then
+  # Leer = ausgehaengter/kaputter HDD-Mount. Ohne diese Pruefung wuerde ein
+  # leerer Ordner still als "gesichert" durchgehen (backup_source_all skippt
+  # leere Quellen bewusst), die Offsite-Kopie waere aber veraltet.
+  log "CRITICAL AIO-Borg-Repo ist leer: /data/aio-borg (HDD-Mount pruefen)"
+  note_failure aio-borg-empty
 elif [ -f /data/aio-borg/aio-lockfile ]; then
   log "AIO-Borg-Backup laeuft noch (aio-lockfile vorhanden) - Copy uebersprungen"
   note_failure aio-borg-lockfile

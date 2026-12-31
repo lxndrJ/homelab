@@ -6,6 +6,11 @@ After=docker.service
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/homelab/backup
+# Timeout-Begrenzung wie in homelab-backup.service (RuntimeMaxSec wirkt bei
+# Type=oneshot nicht): ein Haenger darf das flock nicht unbegrenzt halten.
+# 5 % -> 1 % der Daten beider Repos lesen dauert je nach Bestand und
+# GDrive-Anbindung; RESTIC_CHECK_SUBSET ist per .env anpassbar.
+TimeoutStartSec=3h
 # flock serialisiert alle Laeufe, die das GDrive-restic-Repo anfassen
 # (backup/check/prune/restore-check): restic bricht sonst mit "repository is
 # already locked" ab, wenn sich taeglicher Lauf und Wochen-/Monatsjob

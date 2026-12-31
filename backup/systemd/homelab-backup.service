@@ -6,6 +6,15 @@ After=docker.service
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/homelab/backup
+# Type=oneshot hat standardmaessig KEIN Start-Timeout-Limit, und RuntimeMaxSec=
+# wirkt bei oneshot laut systemd.service(5) ausdruecklich nicht. Ein haengender
+# restic-/rclone-Aufruf wuerde deshalb Unit UND flock unbegrenzt halten und
+# alle Folge-Laeufe (taeglich/woechentlich/monatlich) blockieren - sichtbar
+# waere nur BackupTooOld. TimeoutStartSec beendet die Unit, flock wird frei,
+# die Frische-Metrik fehlt -> Alert. Wert muss ueber dem laengsten
+# erwartbaren Lauf liegen (GDrive-Erstlauf ueber mehrere Naechte: Timer
+# stoppen und manuell fahren, siehe README).
+TimeoutStartSec=6h
 # flock serialisiert den Lauf gegen check/prune/restore-check (alle arbeiten
 # auf dem GDrive-restic-Repo; restic bricht bei gehaltenem Lock ab). Braucht
 # util-linux auf dem Host (/usr/bin/flock).

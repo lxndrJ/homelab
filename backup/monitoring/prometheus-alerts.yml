@@ -11,7 +11,7 @@ groups:
           severity: critical
         annotations:
           summary: "Backup älter als 24 h"
-          description: "Der letzte erfolgreiche Backup-Lauf (GDrive, S3-restic-Kopie und Nextcloud-Borg-Kopie) liegt mehr als 24 h zurück (Timer gebrochen, rclone-Token/S3-Key abgelaufen oder Volume voll?)."
+          description: "Der letzte erfolgreiche Backup-Lauf (GDrive, S3-restic-Kopie und Nextcloud-Borg-Kopie) liegt mehr als 24 h zurück. Ursachen: Timer gebrochen, rclone-Token/S3-Key abgelaufen, Volume voll, TimeoutStartSec=6h hat einen Hänger beendet (flock ist dann wieder frei), oder der Lauf meldet Einzelfehler - im Journal stehen die note_failure-Namen (u. a. vm-dump-laeuft, aio-borg-empty, immich-db-dump, paperless-export)."
 
       - alert: BackupNeverRan
         expr: absent(backup_last_success_timestamp_seconds)
@@ -95,7 +95,7 @@ groups:
           severity: critical
         annotations:
           summary: "Repo-Integritätscheck älter als 8 Tage"
-          description: "homelab-backup-check.timer ist nicht erfolgreich gelaufen - entweder wurde check.sh (restic check --read-data-subset=5%) gar nicht ausgeführt, oder es hat Repo-Korruption gefunden. Beides heißt: im Ernstfall ist nicht sicher, ob die Repos lesbar sind. journalctl -u homelab-backup-check.service"
+          description: "homelab-backup-check.timer ist nicht erfolgreich gelaufen - entweder wurde check.sh (restic check --read-data-subset, Anteil per RESTIC_CHECK_SUBSET) gar nicht ausgeführt, oder es hat Repo-Korruption gefunden. Beides heißt: im Ernstfall ist nicht sicher, ob die Repos lesbar sind. journalctl -u homelab-backup-check.service"
 
       - alert: BackupCheckNeverRan
         expr: absent(backup_check_last_success_timestamp_seconds)
@@ -148,7 +148,7 @@ groups:
           summary: "Keine Restore-Check-Metrik vorhanden"
           description: "homelab-backup-restore-check.service hat noch nie eine Metrik geschrieben - Unit/Timer installiert (backup/systemd/homelab-backup-restore-check.*)?"
 
-      # --- VPS-Pull-Backup (Strato, täglich 03:30) ---
+      # --- VPS-Pull-Backup (Strato, täglich 05:00) ---
 
       - alert: VpsBackupTooOld
         expr: time() - vps_backup_last_success_timestamp_seconds > 90000

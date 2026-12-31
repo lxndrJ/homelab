@@ -21,6 +21,7 @@ WorkingDirectory=/srv/homelab/backup
 # flock serialisiert alle Laeufe, die das GDrive-restic-Repo anfassen
 # (backup/check/prune/restore-check) - sonst bricht restic mit
 # "repository is already locked" ab. Braucht util-linux auf dem Host.
+TimeoutStartSec=2h
 ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm backup /scripts/prune.sh
 # Maintenance-Frische als Prometheus-Metrik (node_exporter textfile collector):
 # ein still ausbleibender Prune (GDrive-Repo waechst unkontrolliert) wird so

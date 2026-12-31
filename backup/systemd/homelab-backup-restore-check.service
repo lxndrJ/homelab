@@ -1,0 +1,13 @@
+[Unit]
+Description=Homelab backup restore check (monatlicher Offsite-/Restore-Nachweis)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/homelab/backup
+ExecStart=/usr/bin/docker compose run --rm backup /scripts/restore-check.sh
+# Restore-Frische als Prometheus-Metrik (node_exporter textfile collector):
+# ohne sie bliebe ein nicht mehr ruecklesbares Offsite-Backup bis zum Ernstfall
+# unsichtbar (Upload-Lauf war ja gruen).
+ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "restore_check_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-backup-restore-check.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-backup-restore-check.prom'

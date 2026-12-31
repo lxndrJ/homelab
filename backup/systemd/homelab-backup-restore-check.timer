@@ -1,0 +1,15 @@
+[Unit]
+Description=Monthly homelab backup restore check (Offsite-Nachweis)
+
+[Timer]
+# Monatlich am 15. um 06:00 - bewusst nicht sonntags (Check/Prune ab 04:00)
+# und nicht im Backup-Fenster 02:00-05:00, damit sich die restic-Locks auf dem
+# GDrive-Repo nicht in die Quere kommen. Laeuft der taegliche Backup-Lauf noch
+# (z. B. mehrtaegiger GDrive-Erstlauf), schlagen einzelne Pruefungen mit
+# "repository is already locked" fehl -> Alert, danach manuell nachziehen:
+#   docker compose run --rm backup /scripts/restore-check.sh
+OnCalendar=*-*-15 06:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

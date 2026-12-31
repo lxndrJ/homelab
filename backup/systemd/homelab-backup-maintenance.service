@@ -1,14 +1,23 @@
 [Unit]
-Description=Homelab backup maintenance (GDrive prune + integrity checks)
+Description=Homelab backup maintenance (GDrive prune)
 Requires=docker.service
-After=docker.service
+# Integritaetspruefung zuerst, dann Prune (beide arbeiten auf dem GDrive-Repo,
+# restic check bricht bei gehaltenem exklusivem Lock ab). After= sortiert die
+# Units nur, wenn beide zur gleichen Minute anstehen - ohne check.timer laeuft
+# der Prune trotzdem allein. Bewusst KEIN Requires=: ein fehlgeschlagener Check
+# soll den Prune nicht blockieren (beide haben eigene Metrik + eigenen Alert).
+After=docker.service homelab-backup-check.service
 
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/homelab/backup
+# Nur prune.sh - check.sh hat eine eigene Unit (homelab-backup-check.service).
+# Grund: bei zwei ExecStart= in einer oneshot-Unit faellt der zweite Befehl
+# still aus, sobald der erste fehlschlaegt. Ein abgebrochener GDrive-Prune
+# haette so die Integritaetspruefung mitgerissen, ohne dass ein eigener Alert
+# die Ursache zeigt.
 ExecStart=/usr/bin/docker compose run --rm backup /scripts/prune.sh
-ExecStart=/usr/bin/docker compose run --rm backup /scripts/check.sh
 # Maintenance-Frische als Prometheus-Metrik (node_exporter textfile collector):
-# ein still ausbleibendes prune/check (Repo-Korruption bleibt unentdeckt)
-# wird so sichtbar.
+# ein still ausbleibender Prune (GDrive-Repo waechst unkontrolliert) wird so
+# sichtbar. Fuer die Integritaetspruefung gilt backup_check_last_success_...
 ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "backup_maintenance_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-backup-maintenance.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-backup-maintenance.prom'

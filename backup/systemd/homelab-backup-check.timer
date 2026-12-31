@@ -1,0 +1,13 @@
+[Unit]
+Description=Weekly homelab backup integrity check (restic check, vor dem Prune)
+
+[Timer]
+# Gleiche Minute wie homelab-backup-maintenance.timer; die Prune-Unit ist per
+# After=homelab-backup-check.service hinter diesen Lauf sortiert. Grund: beide
+# arbeiten auf dem GDrive-Repo, und restic check bricht ab, solange ein
+# exklusiver Lock (forget/prune) steht.
+OnCalendar=Sun *-*-* 04:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

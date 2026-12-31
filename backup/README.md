@@ -1,6 +1,6 @@
 # Backup-Stack (alle Quellen → Google Drive + Hetzner S3, jedes Ziel abschaltbar)
 
-Sichert **alle Quellen** — **Immich** (Daten + DB-Dump), **Paperless, n8n, Traefik, VM-Config und VM-Dumps** — verschlüsselt per restic auf **beide Ziele**: **Google Drive** und **Hetzner S3 Object Storage**. Das **Nextcloud-AIO-Borg-Repo** wird per `rclone copy` ebenfalls auf beide Ziele kopiert. Das S3-Ziel ist mit Object Lock (COMPLIANCE) unveränderbar — der Löschschutz kommt allein aus der Retention, nicht aus den Zugriffsrechten (Hetzner-S3-Keys gelten projektweit, einen „nur upload/read"-Key gibt es dort nicht). Beide Ziele sind per `.env` einzeln abschaltbar.
+Sichert **alle Quellen** — **Immich** (Daten + DB-Dump), **Paperless, n8n, Traefik, VM-Config und VM-Dumps** — verschlüsselt per restic auf **beide Ziele**: **Google Drive** und **Hetzner S3 Object Storage**. Das **Nextcloud-AIO-Borg-Repo** wird per `rclone copy` ebenfalls auf beide Ziele kopiert. Das S3-Ziel ist mit Object Lock (COMPLIANCE) unveränderbar — die garantierte Löschsperre kommt aus der Retention, nicht aus den Zugriffsrechten (Hetzner-S3-Keys gelten standardmäßig projektweit mit Lese- und Schreibrechten; Least Privilege muss per separatem Projekt oder Bucket Policy selbst gebaut werden). Beide Ziele sind per `.env` einzeln abschaltbar.
 
 ## Architektur
 
@@ -25,11 +25,12 @@ Quellen (HDD + nextcloud-VM/Host)
 ## Voraussetzungen
 
 - Docker + Docker Compose auf dem Host
+- `flock` (util-linux) auf dem Host — die Units serialisieren damit alle Läufe, die das GDrive-restic-Repo anfassen (`command -v flock || sudo apt install -y util-linux`)
 - `rclone` lokal (einmalig für Tokens/Keys)
 - Remotes in `config/rclone.conf` für **alle aktivierten Ziele**: `gdrive`, `hetzner` und `immich-crypt` (siehe `config/rclone.conf.example`); bei `BACKUP_TARGET_GDRIVE=no` genügt `hetzner` + `immich-crypt`
 - Google-Konto mit ausreichendem Kontingent (nur bei aktiviertem GDrive-Ziel)
 - Hetzner-S3-Bucket mit Object Lock **bei Erstellung**, Default-Retention **COMPLIANCE** (mind. 30 Tage für Hiscox CyberClear) und Lifecycle-Regel — komplettes Setup inkl. Gegenprüfung: Abschnitt „S3-Bucket härten"
-- Separater S3-Admin-Zugang mit domain-unabhängiger 2FA für Bucket-Management (Object Lock, Default-Retention, Lifecycle)
+- Separater Admin-Zugang für Bucket-Management (Object Lock, Default-Retention, Lifecycle, Bucket-Policy): bei Hetzner das Console-Konto mit domain-unabhängiger 2FA bzw. ein eigenes Projekt für die Backup-Buckets — **nicht** ein zweiter S3-Key im selben Projekt, der automatisch dieselben Rechte hätte (Details: Abschnitt „S3-Bucket härten")
 - AWS CLI v2, einmalig für das Bucket-Setup (`create-bucket`, `put-object-lock-configuration`, `put-bucket-lifecycle-configuration`)
 
 ## Ersteinrichtung
@@ -104,7 +105,7 @@ Gilt genauso für den VPS-Bucket `homelab-vps` (Präfix `strato/`).
 
 | Regel (`monitoring/s3-lifecycle.json`) | Wirkung |
 |---|---|
-| `NoncurrentVersionExpiration.NoncurrentDays: 35` | Ersetzte Objektversionen werden 35 Tage nach dem Überschreiben gelöscht; die 30-Tage-COMPLIANCE-Sperre ist dann abgelaufen, die dokumentierte 30-Tage-Historie der Immich-Kopie bleibt erhalten. Hetzner unterstützt bei diesem Typ ausschließlich `NoncurrentDays`. |
+| `NoncurrentVersionExpiration.NoncurrentDays: 35` | Ersetzte Objektversionen werden 35 Tage nach dem Überschreiben gelöscht; die 30-Tage-COMPLIANCE-Sperre ist dann abgelaufen, die dokumentierte 30-Tage-Historie der Immich-Kopie bleibt erhalten. Hetzner unterstützt bei diesem Typ ausschließlich `NoncurrentDays`. **Greift nur bei überschriebenen Keys:** im VPS-Bucket täglich (`umami-postgres.sql`, `compose.yml`, `.env`), bei der Immich-Kopie gelegentlich, im restic/Borg-Bereich praktisch nie (write-once). |
 | `AbortIncompleteMultipartUpload.DaysAfterInitiation: 7` | Liegen gebliebene Teile abgebrochener Nachtläufe (Timeout, Absturz, Bandbreite) werden entfernt — der Punkt, der regelmäßig am meisten Platz spart. |
 | `Expiration.ExpiredObjectDeleteMarker: true` | Verwaiste Delete-Marker aufräumen (siehe Delete-Marker-Falle im Architektur-Abschnitt). |
 
@@ -115,7 +116,30 @@ rclone size hetzner:homelab-backups
 rclone size hetzner:homelab-vps
 ```
 
-**Zugriffsrechte sind bei Hetzner nicht granular:** S3-Keys gelten projektweit für alle Buckets, ein IAM-/Bucket-Policy-Scoping gibt es nicht. „Backup-Key nur upload/read" ist dort **nicht umsetzbar** — der Schutz gegen Löschen kommt allein aus Object Lock COMPLIANCE. Zusätzlich empfohlen: eigenes Projekt bzw. eigener Account für die Backup-Buckets und ein getrennt aufbewahrter Admin-Zugang mit domain-unabhängiger 2FA.
+**Zugriffsrechte bei Hetzner:** Standardmäßig gilt jedes S3-Key-Paar für **alle** Buckets desselben Projekts — mit Lese- *und* Schreibrechten (Hetzner-Doku). „Der Backup-Key darf nur upload/read" ist also kein Zustand, der von selbst entsteht, sondern muss gebaut und getestet werden:
+
+- **Separate Projekte** (einfachster Weg): Backup-Buckets in ein eigenes Hetzner-Projekt legen, der Backup-Host bekommt nur dessen Key; das Admin-Konto (Console, domain-unabhängige 2FA) bleibt getrennt. Für Bucket Policies muss mindestens ein Key-Paar im Projekt der Buckets existieren.
+- **Bucket Policy** (Least Privilege innerhalb eines Projekts): Hetzner unterstützt S3-Bucket-Policies mit Key-Allowlists; das Element `NotAction` wird akzeptiert, wirkt aber nicht. Beispiel — dem Backup-Key Löschen und Bucket-Verwaltung verbieten:
+
+```bash
+aws s3api put-bucket-policy --bucket "$BUCKET" --endpoint-url "$ENDPOINT" --policy '{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Sid": "DenyDeleteAndBucketAdminForBackupKey",
+    "Effect": "Deny",
+    "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:PutObjectRetention",
+               "s3:PutBucketPolicy", "s3:DeleteBucketPolicy",
+               "s3:PutLifecycleConfiguration", "s3:PutObjectLockConfiguration"],
+    "Principal": {"AWS": "arn:aws:iam:::user/p<PROJEKT_ID>:<ACCESS_KEY_BACKUP_HOST>"},
+    "Resource": ["arn:aws:s3:::'"$BUCKET"'", "arn:aws:s3:::'"$BUCKET"'/*"]
+  }]
+}'
+aws s3api get-bucket-policy --bucket "$BUCKET" --endpoint-url "$ENDPOINT"
+```
+
+Danach **zwingend testen**: Läuft `backup.sh` noch (Upload erlaubt)? Liefert `aws s3api delete-object` mit dem Backup-Key `AccessDenied`? Nicht jeder Action-Name ist bei Hetzner dokumentiert, und die Hetzner-Doku weist darauf hin, dass die Console einen per Policy eingeschränkten Bucket nicht mehr listen/anzeigen kann.
+
+Unabhängig davon bleibt Object Lock COMPLIANCE die einzige **garantierte** Löschsperre (siehe Delete-Marker-Falle oben) — Policies sind eine zusätzliche Schicht, kein Ersatz.
 
 **App-seitige DB-Backups** (der Stack selbst macht keine docker-exec-Dumps mehr, der Container braucht kein docker.sock):
 
@@ -155,7 +179,7 @@ docker compose run --rm backup /scripts/restore-check.sh
 
 Einzelne Ziele sind voneinander entkoppelt: Schlägt ein Ziel fehl (z. B. GDrive-Token abgelaufen, eine kritische Quelle fehlt, der S3-Copy bricht ab, das AIO-Borg-Repo fehlt oder ist gelockt, der Immich-DB-Dump-Job oder der Paperless-Export-Cron ist still ausgefallen und die Frische-Checks schlagen an), **werden die übrigen Ziele trotzdem gesichert**. Der Lauf endet danach mit Exit 1 und loggt `backup finished WITH FAILURES: <ziele>`. Konsequenz: `homelab-backup.service` gilt als fehlgeschlagen, die Frische-Metrik wird nicht geschrieben und `BackupTooOld` meldet sich — aber das S3-Offsite-Backup fällt nicht wegen eines GDrive-Problems aus.
 
-**Deaktivierte Ziele** (`BACK_TARGET`-Schalter auf `no`) sind kein Fehler: Sie werden still übersprungen und tauchen auch nicht in `WITH FAILURES` auf.
+**Deaktivierte Ziele** (`BACKUP_TARGET_*`-Schalter auf `no`) sind kein Fehler: Sie werden still übersprungen und tauchen auch nicht in `WITH FAILURES` auf.
 
 Nur Vorbedingungen, ohne die gar nichts geht, brechen sofort ab (`die`): fehlendes restic-Passwort, fehlende `rclone.conf`, kein aktiviertes Ziel, nicht initialisiertes lokales S3-Repo. Die Frische-Checks für App-erzeugte Dumps (Immich-DB-Dumps, Paperless-Export) laufen über `note_failure` (`immich-db-dump`, `paperless-export`): Ein zu alter oder fehlender Dump macht den Lauf fehlgeschlagen, ohne die übrigen Ziele zu blockieren.
 
@@ -171,11 +195,13 @@ sudo systemctl enable --now homelab-backup.timer homelab-backup-check.timer \
 
 - `homelab-backup.timer`: täglich 03:00 Uhr Backup
 - `homelab-backup-check.timer`: sonntags 04:00 Uhr Repo-Integritätscheck (`check.sh`)
-- `homelab-backup-maintenance.timer`: sonntags 04:00 Uhr Prune des GDrive-Repos (`prune.sh`); die Unit ist per `After=homelab-backup-check.service` hinter den Check sortiert, damit sich die restic-Locks nicht beißen. **Nicht wieder zusammenlegen:** liefen beide als zwei `ExecStart=` in einer oneshot-Unit, fiel der Check bei jedem Prune-Fehler still aus
+- `homelab-backup-maintenance.timer`: sonntags 04:00 Uhr Prune des GDrive-Repos (`prune.sh`). **Nicht wieder mit dem Check zusammenlegen:** liefen beide als zwei `ExecStart=` in einer oneshot-Unit, fiel der Check bei jedem Prune-Fehler still aus
 - `homelab-backup-restore-check.timer`: monatlich am 15. um 06:00 Uhr Restore-/Offsite-Nachweis (`restore-check.sh`)
 - `homelab-vps-backup.timer`: täglich 03:30 Uhr VPS-Pull (Strato → Bucket `homelab-vps`); nur sinnvoll, wenn `VPS_STRATO_SSH` in der `.env` gesetzt ist (leer = stiller Skip). Installation analog: `sudo cp backup/systemd/homelab-vps-backup.{service,timer} /etc/systemd/system/` + daemon-reload + enable.
 - Nextcloud-AIO-Backup-Uhrzeit vor 03:00 setzen (z. B. 02:00), damit das Borg-Repo vor dem Copy-Lauf fertig ist.
 - Bestehende Installationen nachziehen: neue Units kopieren, `daemon-reload`, die beiden neuen Timer enablen (`homelab-backup-check.timer`, `homelab-backup-restore-check.timer`).
+
+**Serialisierung (`flock`):** Alle Units, die auf das GDrive-restic-Repo zugreifen (`homelab-backup`, `-check`, `-maintenance`, `-restore-check`), laufen unter `flock /run/lock/homelab-restic.lock`. Grund: restic bricht mit „repository is already locked" ab, sobald sich zwei Läufe überschneiden — z. B. ein mehrstündiger Sonntags-Check mit dem täglichen Backup um 03:00, oder der monatliche Restore-Test mit einem noch laufenden Erstlauf. `After=homelab-backup-check.service` in der Prune-Unit dokumentiert die Wunschreihenfolge, **ersetzt das Lock aber nicht**: Zwei getrennt auslösende Timer landen nicht zuverlässig in derselben systemd-Transaktion, und `After=` wartet nicht auf eine bereits laufende Unit. Der VPS-Job braucht den Lock nicht (`vps-backup.sh` nutzt kein restic).
 
 Cron-Alternative: `0 3 * * * cd /srv/homelab/backup && docker compose run --rm backup /scripts/backup.sh`
 
@@ -289,7 +315,7 @@ Jede Stufe der Kette schreibt nach einem **erfolgreichen** Lauf via `ExecStartPo
 | `homelab-vps-backup.service` | `vps_backup_last_success_timestamp_seconds` | `VpsBackupTooOld` (> 25 h), `VpsBackupNeverRan` |
 | Cron: `monitoring/staging-metrics.sh` (Docker-Host) | `backup_staging_bytes{path}`, `backup_staging_total_bytes` | `BackupStagingOutgrowsDisk`, `BackupStagingMetricsMissing` |
 
-`backup_check_…` und `backup_maintenance_…` sind bewusst getrennt: Früher liefen `check.sh` und `prune.sh` als zwei `ExecStart=` in einer oneshot-Unit — schlug der Prune fehl (z. B. GDrive-Token), wurde der Integritätscheck **nie ausgeführt**, und die gemeinsame Metrik zeigte nur „Maintenance zu alt". Jetzt hat jede Stufe eigene Unit, eigene Metrik und eigenen Alert.
+`backup_check_…` und `backup_maintenance_…` sind bewusst getrennt: Früher liefen `check.sh` und `prune.sh` als zwei `ExecStart=` in einer oneshot-Unit — schlug der Prune fehl (z. B. GDrive-Token), wurde der Integritätscheck **nie ausgeführt**, und die gemeinsame Metrik zeigte nur „Maintenance zu alt". Jetzt hat jede Stufe eigene Unit, eigene Metrik und eigenen Alert; die Läufe sind per `flock` serialisiert (Abschnitt „Automatisierung").
 
 Die Backup-Metrik wird erst nach einem erfolgreichen Lauf **aller aktivierten Ziele** geschrieben (GDrive-Backup, S3-restic-Kopie und Nextcloud-Borg-Kopie, soweit eingeschaltet). `backup.sh` prüft dabei auch die Frische der App-eigenen DB-Backups (Immich-DB-Dumps, Paperless-Export): Ist ein Dump älter als 48 h oder fehlt er, gilt der Lauf als fehlgeschlagen → `BackupTooOld`. Die Stufen-Metriken sind wichtig, weil `vm-config`/`vms` im Backup nur *optionale* Tags sind: Ohne sie bliebe ein ausgefallener VM-Dump oder Config-Export still, bis ein Restore die Daten vermisst. Alert: `time() - <metrik> > <schwelle>` (siehe `monitoring/prometheus-alerts.yml`).
 
@@ -301,8 +327,8 @@ Die Backup-Metrik wird erst nach einem erfolgreichen Lauf **aller aktivierten Zi
 | `VmDumpTooOld` / `VmDumpNeverRan` | `journalctl -u homelab-vm-dump.service -n 200` auf dem KVM-Host | `libvirtd` nicht aktiv, `DUMP_DIR`-LV voll, `virsh backup-begin`/NBD-Fehler, `DOMAINS`-Name umbenannt |
 | `AnsibleExportTooOld` / `AnsibleExportNeverRan` | `journalctl -u homelab-ansible-export.service -n 200`, `/var/log/ansible-export.log` | VM offline, SSH-Key fehlt, `known_hosts` veraltet (Host-Key geändert → neu einscannen, siehe `../ansible/README.md`) |
 | `BackupCheckTooOld` | `journalctl -u homelab-backup-check.service -n 200` | **Repo-Korruption** (`restic check` hat Fehler gefunden) oder der Check lief wegen eines Locks/Timeouts nicht durch → sofort manuell `check.sh` laufen lassen, bei Korruption `restic rebuild-index`/Restore aus der zweiten Kopie |
-| `BackupMaintenanceTooOld` | `journalctl -u homelab-backup-maintenance.service -n 200` | GDrive-Prune bricht ab (Token abgelaufen, Repo gelockt) → das GDrive-Repo wächst; bei `BACKUP_TARGET_GDRIVE=no` ist der Alert erwartbar |
-| `RestoreCheckTooOld` | `journalctl -u homelab-backup-restore-check.service -n 300`, Log nach `restore check finished WITH FAILURES` | Je nach Name in der Failure-Liste: `restore-gdrive` (restic-Lock/Token), `offsite-s3-restic`/`offsite-aio-borg-*`/`offsite-vps-s3` (Offsite-Kopie unvollständig = letzter Upload-Lauf hat nicht alles kopiert), `s3-byte-check` (Objekt in S3 weicht ab!), `immich-crypt-*` (crypt-Passwörter oder Dump-Pfad) |
+| `BackupMaintenanceTooOld` | `journalctl -u homelab-backup-maintenance.service -n 200` | GDrive-Prune bricht ab (Token abgelaufen, Repo gelockt, `flock` hängt an einem anderen Lauf) → das GDrive-Repo wächst. Bei `BACKUP_TARGET_GDRIVE=no` beendet `prune.sh` sich erfolgreich (stiller Skip), die Metrik wird also weiter geschrieben und der Alert feuert **nicht** |
+| `RestoreCheckTooOld` | `journalctl -u homelab-backup-restore-check.service -n 300`, Log nach `restore check finished WITH FAILURES` | Je nach Name in der Failure-Liste: `restore-gdrive` (restic-Lock/Token/Repo) oder `restore-gdrive-empty` (Restore lieferte keine Dateien), `offsite-s3-restic`/`offsite-aio-borg-s3`/`offsite-aio-borg-gdrive`/`offsite-vps-s3` (Offsite-Kopie unvollständig = ein Upload-Lauf hat nicht alles kopiert), `aio-borg`/`aio-borg-empty` (Borg-Repo fehlt oder Mount leer), `s3-sample-nodata` (lokales S3-Repo ohne `data/`), `s3-byte-check` (Objekt ließ sich nicht aus S3 lesen **oder** sha256 weicht ab — Datenkorruption!), `immich-crypt-listing`/`immich-crypt-readback` (crypt-Passwörter, Dump-Pfad oder Lesezugriff) |
 | `VpsBackupTooOld` | `journalctl -u homelab-vps-backup.service -n 200` auf dem Backup-Host | SSH-Key/`known_hosts` (`config/ssh-vps/`), VPS nicht erreichbar, `offenba/backup`-Job auf dem VPS lief nicht, Umami-Container-Name geändert; `VPS_STRATO_SSH` leer = Job springt still und schreibt **keine** Metrik → `VpsBackupNeverRan` |
 | `BackupStagingOutgrowsDisk` | `du -sh /srv/backup-repos/s3 /srv/vps-staging`, `df -h /srv` | Staging wächst schneller als Platte frei wird → `DUMP_IMAGES=no`, `S3_STAGING_DIR` auf eigene Platte verlegen, LV erweitern |
 | `HostPoolFillingUp` / `HostPoolCritical` | `df -h /srv`, `lvs`, `qcow2_image_size_bytes` in Grafana | Overlays mit `virt-sparsify --in-place` verkleinern (VM gestoppt), altes Basis-Image löschen, LV erweitern |
@@ -392,14 +418,25 @@ docker compose run --rm backup /scripts/restore-check.sh
 | Stufe | Prüfung | Was sie beweist |
 |---|---|---|
 | 1 | `restic restore latest --tag traefik --verify` aus dem **GDrive**-Repo | Echter Restore: jede restaurierte Datei wird gegen den Hash aus dem Index geprüft (`--verify`, restic ≥ 0.16) |
-| 2 | `rclone check --one-way --size-only` für S3-restic-Repo, AIO-Borg (S3 **und** GDrive) und VPS-Staging | Vollständigkeit der Offsite-Kopie: jede lokale Datei ist im Ziel vorhanden und gleich groß — per LIST/HEAD, ohne Download |
-| 3 | sha256-Vergleich von `RESTORE_CHECK_S3_PACKS` Datenpacks (lokal ↔ aus S3 zurückgelesen) plus Readback des neuesten Immich-DB-Dumps durch `immich-crypt` | Echte Bytes über S3 und TLS zurückgelesen; beim Immich-Sample zusätzlich, dass die crypt-Passwörter in `config/rclone.conf` noch stimmen — ohne sie ist kein Immich-Restore möglich |
+| 2 | `rclone check --one-way --size-only` für S3-restic-Repo, AIO-Borg (S3 **und** GDrive) und VPS-Staging | Vollständigkeit der Offsite-Kopie: jede lokale Datei ist im Ziel vorhanden und gleich groß — per LIST/HEAD, ohne Download. Belegt **keine** Byte-Integrität, dafür gibt es Stufe 3 |
+| 3 | sha256-Vergleich byte-genau zurückgelesener Dateien: `RESTORE_CHECK_S3_PACKS` Datenpacks aus dem S3-restic-Repo und die statische Borg-Repo-`config` aus beiden Borg-Kopien; außerdem Readback des neuesten Immich-DB-Dumps durch `immich-crypt` | Echte Bytes über S3/GDrive und TLS zurückgelesen und gegen die lokale Quelle geprüft; beim Immich-Sample zusätzlich, dass die crypt-Passwörter in `config/rclone.conf` noch stimmen — ohne sie ist kein Immich-Restore möglich |
 
 Stellschrauben in der `.env` (werden über `docker-compose.yml` in den Container durchgereicht): `RESTORE_CHECK_TAG` (kleinster critical-Tag für den echten Restore), `RESTORE_CHECK_S3_PACKS` (Anzahl der ~16-MiB-Packs für den Byte-Vergleich), `RESTORE_CHECK_HEAD_BYTES` (wie viel vom Immich-Dump entschlüsselt gelesen wird).
 
 Fehlerverhalten wie bei `backup.sh`: Jede Prüfung meldet ihren Fehler einzeln (`restore check finished WITH FAILURES: <namen>`), die übrigen laufen weiter, am Ende Exit 1 → keine Frische-Metrik → `RestoreCheckTooOld`. Deaktivierte Ziele (`BACKUP_TARGET_*`) sind kein Fehler und werden still übersprungen. Die Namen der Failure-Einträge und ihre Bedeutung stehen in der Störungs-Tabelle im Monitoring-Abschnitt.
 
-**Grenzen des automatisierten Tests** (bewusst, wegen Laufzeit und Traffic): Ein kompletter Restore eines großen Snapshots aus der S3-Kopie (`restore.sh s3`) wird nicht monatlich durchgespielt — Stufe 2 belegt die Vollständigkeit dieser Kopie, Stufe 3 die Lesbarkeit echter Bytes daraus. Nicht automatisiert sind die app-seitigen Wiederanläufe: Borg-Restore über die AIO-Oberfläche, Paperless-`document_importer`, VM-Rebuild (`virsh define` + Disk zurück) und der VPS-Neuaufbau. Diese nach größeren Änderungen und vor der Hiscox-Dokumentation manuell durchspielen und mit Datum/Ergebnis protokollieren.
+**Tiefer Restore-Test aus der S3-Kopie (quartalsweise, manuell):** Stufe 2 belegt die Vollständigkeit der S3-Kopie und Stufe 3 die Lesbarkeit echter Bytes daraus — aber dass sich aus ihr ein kompletter Snapshot rekonstruieren lässt, prüft nur der echte Weg. Deshalb zusätzlich quartalsweise (und nach größeren Änderungen) manuell:
+
+```bash
+cd backup
+docker compose run --rm backup /scripts/restore.sh s3 latest /restore
+ls -la /srv/restore/data/            # RESTORE_DIR aus der .env
+docker compose run --rm backup /scripts/restore.sh s3 latest /restore /data/traefik
+```
+
+`restore.sh s3` kopiert das Repo erst nach `/tmp` im Container und restauriert daraus — das lädt das **gesamte** Repo herunter, ist also nichts für einen Monats-Job (bei Platzmangel ein großes Volume auf `/tmp` mounten). Automatisiert wird dieser Weg bewusst nicht, und `restic` darf auch für Tests **nie** direkt gegen die S3-Remote laufen (`restic -r rclone:hetzner:…`): restic legt Lock-Dateien an, die mit Object Lock 30 Tage unlöschbar im Bucket landen würden.
+
+**Ebenfalls manuell und zu protokollieren** (Datum, Prüfer, Ergebnis — Hiscox CyberClear): Borg-Restore über die AIO-Oberfläche, Paperless-`document_importer`, VM-Rebuild (`virsh define` + Disk zurück) und der VPS-Neuaufbau.
 
 ### STRATO-VPS: Pull-Backup und Recovery (Entscheidung 30.12.2026, Job seit 31.12.)
 
@@ -409,7 +446,7 @@ Für den STRATO-VPS (Webserver/Docker) ist keine Disk-Image-Sicherung vorgesehen
 - **Umami:** Postgres-Dump on-demand per SSH + `docker exec` durch `vps-backup.sh`
 - **Stack-Neubau:** zusätzlich Docker Compose und `.env`; die echte `.env` wird nicht ins Repo committed
 
-**Pull-Modell (`scripts/vps-backup.sh`, täglich 03:30):** Die Backup-VM holt die Daten per SSH/rsync vom VPS und kopiert sie per rclone in den separaten Bucket `homelab-vps`, Präfix `strato/`. **Auf dem VPS liegen keine Backup-Credentials** — der SSH-Key ist dort per `authorized_keys` (`restrict`, `from=`, optional Forced Command) beschränkt (Setup: `ssh/README.md`). Das Staging (`VPS_STAGING_DIR`) spiegelt den aktuellen Stand (`rsync --delete`); S3 bleibt append-only (`rclone copy` ohne `--delete`, Object-Lock-Header). Bucket-Anforderungen: Object Lock COMPLIANCE (mind. 30 Tage) **bei Erstellung**, Default-Retention und Lifecycle-Regel wie beim Haupt-Bucket (Abschnitt „S3-Bucket härten"), Bucket-Management mit separatem Admin-Zugang (domain-unabhängige 2FA). Ein „nur Upload/Lesen"-Key ist bei Hetzner nicht möglich (Keys gelten projektweit für alle Buckets) — der Löschschutz kommt allein aus COMPLIANCE. Der gleiche Hetzner-Account teilt das 1-TB-Inklusivkontingent über alle Buckets.
+**Pull-Modell (`scripts/vps-backup.sh`, täglich 03:30):** Die Backup-VM holt die Daten per SSH/rsync vom VPS und kopiert sie per rclone in den separaten Bucket `homelab-vps`, Präfix `strato/`. **Auf dem VPS liegen keine Backup-Credentials** — der SSH-Key ist dort per `authorized_keys` (`restrict`, `from=`, optional Forced Command) beschränkt (Setup: `ssh/README.md`). Das Staging (`VPS_STAGING_DIR`) spiegelt den aktuellen Stand (`rsync --delete`); S3 bleibt append-only (`rclone copy` ohne `--delete`, Object-Lock-Header). Bucket-Anforderungen: Object Lock COMPLIANCE (mind. 30 Tage) **bei Erstellung**, Default-Retention und Lifecycle-Regel wie beim Haupt-Bucket (Abschnitt „S3-Bucket härten"), Bucket-Management über das Admin-Konto (Console, domain-unabhängige 2FA). Der Backup-Key hat bei Hetzner standardmäßig Lese- **und** Schreibrechte auf alle Buckets des Projekts — Least Privilege nur per separatem Projekt oder getesteter Bucket Policy. Der gleiche Hetzner-Account teilt das 1-TB-Inklusivkontingent über alle Buckets.
 
 Einrichtung: `.env`-Variablen `VPS_STRATO_SSH`, `VPS_STRATO_STACK_DIR`, `VPS_STRATO_SYNC_PATHS`, `VPS_UMAMI_DB_CONTAINER`/`-USER`, `VPS_STAGING_DIR` setzen; SSH-Key + known_hosts nach `config/ssh-vps/` (gitignored); Bucket mit Object Lock + Default-Retention + Lifecycle anlegen (Abschnitt „S3-Bucket härten"); Timer enablen. Frische-Metrik `vps_backup_last_success_timestamp_seconds` + Alerts `VpsBackupTooOld`/`VpsBackupNeverRan`; die Offsite-Vollständigkeit des Stagings prüft `restore-check.sh` (`offsite-vps-s3`).
 
@@ -436,7 +473,7 @@ Einrichtung: `.env`-Variablen `VPS_STRATO_SSH`, `VPS_STRATO_STACK_DIR`, `VPS_STR
 - **Immich auf S3:** verschlüsselte Datei-Kopie per rclone crypt (`immich-crypt`), kein restic und kein Staging-Repo (Fotos sind vorkomprimiert, Dedup bringt nichts). Historie entsteht serverseitig über Object-Lock-Versionen (30 Tage); Snapshot-Semantik gibt es nur im GDrive-restic. Restore: `rclone copy immich-crypt: <ziel>`. Die Lifecycle-Regel löscht ersetzte Versionen erst nach 35 Tagen (`NoncurrentDays`), diese Historie bleibt also erhalten — `NoncurrentDays` nie unter `S3_OBJECT_LOCK_DAYS` + Puffer setzen.
 - **GDrive-Tagesquota:** Der Erstlauf überträgt alle Quellen je Ziel; die GDrive-Uploadquote (~750 G/Tag) kann das auf zwei Nächte verteilen. restic setzt im Folgelauf nahtlos fort; dafür `RCLONE_BWLIMIT` passend setzen. **Alerting beim Erstlauf:** Die Frische-Metrik wird erst nach einem vollständig erfolgreichen Lauf geschrieben — bei einem Erstlauf über mehrere Nächte feuert `BackupTooOld` (> 24 h) zwangsläufig. Entweder `homelab-backup.timer` für die Dauer stoppen und `backup.sh` manuell in `tmux`/`screen` laufen lassen, oder die Schwelle in `monitoring/prometheus-alerts.yml` vorübergehend hochsetzen (mit Kommentar „nach Erstlauf zurücksetzen"). `RCLONE_BWLIMIT` ist eine Rate, kein Tagesbudget — `--max-transfer` ist bewusst nicht gesetzt, weil ein harter Abbruch mitten im restic-Lauf zu `note_failure` führen würde.
 - **Nextcloud:** ausschließlich über das AIO-Borg-Repo auf der HDD; kein separater restic-Data-Mount mehr.
-- **Hetzner S3 / Object Lock:** Bucket **bei Erstellung** mit Object Lock anlegen, danach Default-Retention COMPLIANCE (mind. 30 Tage) und Lifecycle-Regel setzen und gegenprüfen — kompletter Ablauf im Abschnitt „S3-Bucket härten". Kein clientseitiges Prune/Löschen auf dem Lock-Bucket, und **nie** `rclone sync --delete`/`purge`/`delete`: ein DELETE ohne Version-ID erzeugt nur einen Delete-Marker und meldet Erfolg, während die gesperrten Daten liegen bleiben und der Restore bricht. Bucket-Management nur mit separatem Admin-Zugang (domain-unabhängige 2FA). „Backup-Key nur upload/read" ist bei Hetzner **nicht umsetzbar** (Keys gelten projektweit für alle Buckets, kein IAM-/Bucket-Policy-Scoping) — der Schutz kommt allein aus COMPLIANCE, ideal ergänzt um ein eigenes Projekt/einen eigenen Account für die Backup-Buckets. Der Bucket wächst append-only (Lifecycle räumt nur ersetzte Versionen und Multipart-Reste auf); Verbrauch manuell mit `rclone size` prüfen. Die Skripte setzen Object-Lock-Header (`S3_OBJECT_LOCK_DAYS=30`, muss zur Bucket-Default-Retention passen), damit rclone beim Upload auch Content-MD5 mitschickt — `disable_checksum` in der rclone-Remote deshalb niemals setzen.
+- **Hetzner S3 / Object Lock:** Bucket **bei Erstellung** mit Object Lock anlegen, danach Default-Retention COMPLIANCE (mind. 30 Tage) und Lifecycle-Regel setzen und gegenprüfen — kompletter Ablauf im Abschnitt „S3-Bucket härten". Kein clientseitiges Prune/Löschen auf dem Lock-Bucket, und **nie** `rclone sync --delete`/`purge`/`delete`: ein DELETE ohne Version-ID erzeugt nur einen Delete-Marker und meldet Erfolg, während die gesperrten Daten liegen bleiben und der Restore bricht. Bucket-Management nur über das Admin-Konto (Console, domain-unabhängige 2FA) bzw. ein separates Projekt. **Achtung Rechte:** Hetzner-S3-Keys gelten standardmäßig projektweit für alle Buckets mit Lese- und Schreibrechten — „Backup-Key nur upload/read" entsteht nicht von selbst, sondern nur per separatem Projekt oder getesteter Bucket Policy (Beispiel im Abschnitt „S3-Bucket härten"). Die garantierte Löschsperre bleibt COMPLIANCE. Der Bucket wächst append-only (Lifecycle räumt nur ersetzte Versionen und Multipart-Reste auf); Verbrauch manuell mit `rclone size` prüfen. Die Skripte setzen Object-Lock-Header (`S3_OBJECT_LOCK_DAYS=30`, muss zur Bucket-Default-Retention passen), damit rclone beim Upload auch Content-MD5 mitschickt — `disable_checksum` in der rclone-Remote deshalb niemals setzen.
 - **Lokales S3-restRepo:** wächst, weil dort kein Prune läuft. Es enthält **nicht** die Immich-Fotos (die gehen per rclone crypt direkt nach S3), also im Wesentlichen Paperless/n8n/Traefik/VM-Config/VM-Dumps. VM-Image-Dumps sind optional (`DUMP_IMAGES=no` als Standard); Config-Exporte sind klein. Wachstum sichtbar machen: `monitoring/staging-metrics.sh` per Host-Cron (`backup_staging_bytes{path}`) plus Alert `BackupStagingOutgrowsDisk`.
 - **VM-Config-Exporte** können Secrets enthalten (`.env`-Dateien, App-Configs mit Passwörtern). Der Export auf dem Host sollte mit `chmod 700`/`600` laufen; restic verschlüsselt client-seitig, aber der Staging-Bereich auf dem Host ist Klartext.
 - **Berechtigungen (uid/gid)** bleiben beim Ansible-Export erhalten (`rsync -a` über `synchronize` als root). Beim Restore `tar --numeric-owner -p` bzw. `restic restore` als root verwenden.

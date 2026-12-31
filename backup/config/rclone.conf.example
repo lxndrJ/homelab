@@ -20,13 +20,12 @@ endpoint = https://fsn1.your-objectstorage.com
 # Die Backup-Skripte setzen diese Flags ebenfalls; fuer manuelle rclone-Copys nach S3.
 object_lock_mode = COMPLIANCE
 object_lock_retain_until_date = 30d
-# WICHTIG: Hetzner-S3-Keys gelten projektweit fuer ALLE Buckets des Projekts -
-# einen "nur upload/read"-Key gibt es dort nicht (kein IAM-/Bucket-Policy-
-# Scoping). Wirksamer Loeschschutz ist allein Object Lock COMPLIANCE, deshalb:
-# Bucket beim Erstellen mit Object Lock anlegen, Default-Retention setzen und
-# gegenpruefen (README, "S3-Bucket haerten"). Bucket-Management ueber einen
-# separaten Admin-Zugang mit domain-unabhaengiger 2FA; am saubersten ist ein
-# eigenes Projekt/ein eigener Account fuer die Backup-Buckets.
+# WICHTIG: Hetzner-S3-Keys gelten standardmaessig projektweit fuer ALLE
+# Buckets - mit Lese- UND Schreibrechten (kein IAM). "Backup-Key nur
+# upload/read" entsteht nicht von selbst, sondern nur per separatem Projekt
+# oder getesteter Bucket Policy (README, "S3-Bucket haerten"). Die garantierte
+# Loeschsperre ist Object Lock COMPLIANCE: Bucket beim Erstellen damit anlegen,
+# Default-Retention setzen und gegenpruefen.
 # Niemals "rclone sync --delete", "rclone purge" oder "rclone delete" auf
 # diesem Bucket: ein DELETE ohne Version-ID erzeugt bei Hetzner einen
 # Delete-Marker und gilt als ERFOLG, waehrend die gesperrten Daten physisch

@@ -1,5 +1,5 @@
 [Unit]
-Description=Tägl. VM-Push zum Backup-Host (02:00, nach vm-dump 00:30, vor Backup 03:00)
+Description=Tägl. VM-Push zum Backup-Host (02:00) + monatl. Push nach den Image-Dumps (1. um 21:00)
 
 [Timer]
 # 02:00: nach dem vm-dump (00:30, Budget 4h) und vor dem Backup-Lauf auf dem
@@ -8,6 +8,15 @@ Description=Tägl. VM-Push zum Backup-Host (02:00, nach vm-dump 00:30, vor Backu
 # rsync schreibt Temporaer-Dateien und benennt atomar um, ein gleichzeitig
 # lesender Backup-Lauf sieht also nie halbe Dateien (hoechstens den Vortagsstand).
 OnCalendar=*-*-* 02:00:00
+# Zweiter, MONATLICHER Ausloeser: die frischen Image-Dumps
+# (homelab-vm-dump-images.timer, 1. um 18:00, ~281G) noch am selben Abend
+# schieben. Ohne ihn wuerde erst der taegliche Push um 02:00 die ganze Menge
+# uebertragen und dem Backup-Lauf um 03:00 in die Quere kommen: backup.sh
+# ueberspringt den Tag 'vms', solange in /data/vms geschrieben wird
+# (vm-dump-laeuft), und die Backup-Unit wird rot - genau in der Nacht, in der
+# die neuen Dumps liegen. Laeuft der Image-Dump noch, wartet dieser Push am
+# flock (/run/lock/homelab-vm-dump.lock).
+OnCalendar=*-*-01 21:00:00
 Persistent=true
 
 [Install]

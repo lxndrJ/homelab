@@ -1,0 +1,25 @@
+[Unit]
+Description=Monatl. VM-Image-Dumps (Vollbackup, 1. um 18:00; Config-Export bleibt taeglich)
+
+[Timer]
+# Vollbackup der VM-Images max. einmal im Monat (Anforderung 01/2027).
+# Tag/Uhrzeit aendern = diese Zeile anpassen, z. B.:
+#   OnCalendar=*-*-15 18:00:00         # am 15. des Monats
+#   OnCalendar=Sun *-*-1..7 18:00:00   # am ersten Sonntag (Wochentag UND
+#                                      # Tages-Fenster 1..7)
+# ACHTUNG: "*-*-01..07" OHNE Wochentag loest an JEDEM dieser Tage aus (7x im
+# Monat) - ein Tagesbereich allein ist noch kein "erster Tag im Bereich".
+# 18:00 statt 00:30 ist ABSICHT: Dump (Budget 4h) und der monatliche Push
+# (homelab-vm-push.timer, 2. Ausloeser 21:00, Budget 6h) muessen fertig sein,
+# BEVOR der Backup-Lauf um 03:00 /data/vms liest. Laeuft der Push noch,
+# ueberspringt backup.sh den Tag 'vms' (Guard vm-dump-laeuft) und die Unit
+# wird rot - genau in der Nacht, in der die frischen Dumps liegen. Der Abend
+# gibt dafuer Puffer, selbst wenn der Dump sein volles 4h-Budget braucht
+# (18:00 + 4h = 22:00, Push wartet am flock und ist vor Mitternacht durch).
+# Persistent=true: ein verpasster Lauf (Host aus/am 1. nicht erreichbar) wird
+# beim naechsten Boot nachgeholt.
+OnCalendar=*-*-01 18:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

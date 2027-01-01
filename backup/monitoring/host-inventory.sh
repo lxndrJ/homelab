@@ -1,0 +1,270 @@
+#!/bin/sh
+# Read-only Host-Inventar fuer den Pfad- und Deploy-Abgleich des Backup-Stacks.
+#
+# Gibt ausschliesslich Namen, Groessen, Mounts, Rechte und Metrikwerte aus.
+# Es werden NIE Dateiinhalte gelesen und nie Secret-Werte ausgegeben: die
+# echte .env wird nur fuer eine Whitelist von Pfad-/Schalter-Variablen
+# ausgelesen (Keys, Token, Passwoerter, SSH-Inhalte bleiben unberuehrt).
+#
+# Auf jedem beteiligten Host ausfuehren (Docker-/Backup-Host und KVM-Host):
+#   cd /srv/homelab && git fetch origin
+#   git show origin/<branch>:backup/monitoring/host-inventory.sh > /tmp/host-inventory.sh
+#   sh /tmp/host-inventory.sh | tee /tmp/inventar-$(hostname).txt
+#
+# REPO=/pfad/zum/homelab sh /tmp/host-inventory.sh   falls das Repo woanders liegt.
+# Vor dem Weitergeben ggf. Hostnamen/IPs schwaerzen (findmnt, lsblk, virsh, cron).
+set -u
+
+REPO=${REPO:-/srv/homelab}
+ENV_FILE="$REPO/backup/.env"
+TEXTFILE_DIR=${TEXTFILE_DIR:-/var/lib/node_exporter/textfile}
+
+have() { command -v "$1" >/dev/null 2>&1; }
+sec() { printf '\n===== %s =====\n' "$*"; }
+
+# .env-Wert holen, OHNE die Datei zu sourcen (einzelne Werte enthalten
+# unquoted Leerzeichen, z. B. VPS_STRATO_SYNC_PATHS).
+env_value() {
+  [ -f "$ENV_FILE" ] || return 0
+  sed -n "s|^$1=||p" "$ENV_FILE" | tail -n 1
+}
+
+# Pfad-Check: Existenz, Typ, Dateisystem, Eintragszahl, Groesse, erste Namen.
+pfad() {
+  label=$1
+  p=$2
+  if [ -z "$p" ]; then
+    printf '%-24s <nicht gesetzt>\n' "$label"
+    return 0
+  fi
+  if [ ! -e "$p" ]; then
+    printf '%-24s FEHLT              %s\n' "$label" "$p"
+    return 0
+  fi
+  if [ -d "$p" ]; then
+    typ="dir"
+    anz=$(ls -A "$p" 2>/dev/null | wc -l | tr -d ' ')
+    if have timeout; then
+      groesse=$(timeout 90 du -sh "$p" 2>/dev/null | cut -f1)
+      [ -n "$groesse" ] || groesse="(du>90s)"
+    else
+      groesse=$(du -sh "$p" 2>/dev/null | cut -f1)
+    fi
+    namen=$(ls -A "$p" 2>/dev/null | head -8 | tr '\n' ' ')
+  else
+    typ="file"
+    anz="-"
+    groesse=$(du -h "$p" 2>/dev/null | cut -f1)
+    namen="-"
+  fi
+  if have findmnt; then
+    mnt=$(findmnt -no TARGET,FSTYPE --target "$p" 2>/dev/null | head -1)
+  else
+    mnt=$(df -P "$p" 2>/dev/null | tail -1 | awk '{print $NF}')
+  fi
+  printf '%-24s %-4s %-9s %-22s %s\n' "$label" "$typ" "${groesse:-?}" "${mnt:-?}" "$p"
+  printf '%-24s      Eintraege: %s | zuerst: %s\n' "" "${anz}" "${namen}"
+}
+
+# Erwartung pruefen und mit OK/WARN kennzeichnen.
+erwartung() {
+  if eval "$2" >/dev/null 2>&1; then
+    printf 'OK    %s\n' "$1"
+  else
+    printf 'WARN  %s\n' "$1"
+  fi
+}
+
+sec "Host"
+printf 'hostname: %s\n' "$(hostname 2>/dev/null)"
+printf 'datum:    %s\n' "$(date -Is 2>/dev/null)"
+uname -srm
+[ -r /etc/os-release ] && grep -E '^(PRETTY_NAME|VERSION)=' /etc/os-release
+printf 'REPO:     %s\n' "$REPO"
+if [ -d "$REPO/.git" ]; then
+  printf 'git:      %s\n' "$(git -C "$REPO" log --oneline -1 2>/dev/null)"
+  printf 'branch:   %s\n' "$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null)"
+  printf 'status:   %s\n' "$(git -C "$REPO" status --porcelain 2>/dev/null | wc -l | tr -d ' ') geaenderte Dateien"
+else
+  echo "WARN  $REPO ist kein git-Checkout"
+fi
+
+sec "Werkzeuge"
+for t in flock docker du findmnt df timeout rclone restic mc aws borg qemu-img virsh ansible-playbook node_exporter git; do
+  if have "$t"; then printf 'OK    %-18s %s\n' "$t" "$(command -v "$t")"; else printf '-     %-18s nicht installiert\n' "$t"; fi
+done
+have docker && docker compose version 2>/dev/null | head -1
+have flock && printf 'flock: %s\n' "$(flock --version 2>&1 | head -1)"
+[ -w /run/lock ] && echo "OK    /run/lock beschreibbar (flock-Datei)" || echo "WARN  /run/lock nicht beschreibbar"
+
+sec "backup/.env (nur Pfad-/Schalter-Variablen, keine Secrets)"
+for v in BACKUP_TARGET_GDRIVE BACKUP_TARGET_S3 \
+         RCLONE_REMOTE RCLONE_PATH S3_RCLONE_REMOTE S3_RCLONE_PATH \
+         AIO_BORG_S3_PATH S3_OBJECT_LOCK_DAYS IMMICH_S3_CRYPT_REMOTE \
+         IMMICH_DATA PAPERLESS_DATA PAPERLESS_EXPORT_DIR N8N_DATA \
+         BAUKASTEN_QUEUE_DIR TRAEFIK_CONFIG AIO_BORG_DIR \
+         VM_CONFIG_DIR VM_BACKUP_DIR S3_STAGING_DIR VPS_STAGING_DIR \
+         RESTORE_DIR RESTORE_TMP_DIR \
+         VPS_STRATO_STACK_DIR VPS_S3_PATH VPS_STRATO_SYNC_PATHS \
+         RCLONE_BWLIMIT VPS_RCLONE_BWLIMIT \
+         RESTORE_CHECK_TAG RESTORE_CHECK_S3_PACKS RESTORE_CHECK_HEAD_BYTES \
+         VM_DUMP_QUIET_MINUTES RESTIC_CHECK_SUBSET \
+         KEEP_DAILY KEEP_WEEKLY KEEP_MONTHLY KEEP_YEARLY TZ; do
+  printf '%-26s %s\n' "$v" "$(env_value "$v")"
+done
+[ -f "$ENV_FILE" ] || echo "WARN  $ENV_FILE nicht gefunden (auf dem KVM-Host normal)"
+
+sec "Secrets: nur Existenz und Rechte (Inhalt wird nie gelesen)"
+for f in "$ENV_FILE" "$REPO/backup/config/rclone.conf" "$REPO/backup/config/restic-password" \
+         "$REPO/backup/config/ssh-vps/id_ed25519" "$REPO/backup/config/ssh-vps/known_hosts" \
+         "$REPO/ansible/inventory.ini" "$REPO/ansible/ansible.cfg" "$REPO/ansible/known_hosts"; do
+  if [ -e "$f" ]; then
+    printf 'vorhanden  %s %s:%s  %s\n' "$(ls -l "$f" | awk '{print $1}')" \
+      "$(ls -l "$f" | awk '{print $3}')" "$(ls -l "$f" | awk '{print $4}')" "$f"
+  else
+    printf 'fehlt      %s\n' "$f"
+  fi
+done
+if have git; then printf "git-ignorierte Eintraege: %s\n" "$(git -C "$REPO" status --porcelain --ignored 2>/dev/null | grep -c "^!!")"; fi
+
+sec "Dateisysteme und Mounts"
+if have df; then
+  # BusyBox-df kennt -T/-x nicht: dann auf die einfache Variante ausweichen.
+  out=$(df -hT -x tmpfs -x devtmpfs -x overlay 2>/dev/null)
+  [ -n "$out" ] || out=$(df -h 2>/dev/null)
+  printf '%s\n' "${out:-(df lieferte keine Ausgabe)}"
+fi
+if have findmnt; then
+  echo "--- Netzwerk-Mounts (NFS/CIFS/sshfs) ---"
+  out=$(findmnt -t nfs,nfs4,cifs,fuse.sshfs -o TARGET,SOURCE,FSTYPE 2>/dev/null)
+  printf '%s\n' "${out:-(keine Netzwerk-Mounts)}"
+fi
+have lsblk && lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT 2>/dev/null
+
+sec "Backup-Quellen und Staging (Pfade aus der .env)"
+pfad IMMICH_DATA "$(env_value IMMICH_DATA)"
+pfad PAPERLESS_DATA "$(env_value PAPERLESS_DATA)"
+pfad PAPERLESS_EXPORT_DIR "$(env_value PAPERLESS_EXPORT_DIR)"
+pfad N8N_DATA "$(env_value N8N_DATA)"
+pfad BAUKASTEN_QUEUE_DIR "$(env_value BAUKASTEN_QUEUE_DIR)"
+pfad TRAEFIK_CONFIG "$(env_value TRAEFIK_CONFIG)"
+pfad AIO_BORG_DIR "$(env_value AIO_BORG_DIR)"
+pfad VM_CONFIG_DIR "$(env_value VM_CONFIG_DIR)"
+pfad VM_BACKUP_DIR "$(env_value VM_BACKUP_DIR)"
+pfad S3_STAGING_DIR "$(env_value S3_STAGING_DIR)"
+pfad VPS_STAGING_DIR "$(env_value VPS_STAGING_DIR)"
+pfad RESTORE_DIR "$(env_value RESTORE_DIR)"
+
+sec "Struktur-Checks, von denen Skripte abhaengen"
+AIO=$(env_value AIO_BORG_DIR)
+IMMICH=$(env_value IMMICH_DATA)
+VMCFG=$(env_value VM_CONFIG_DIR)
+VMS=$(env_value VM_BACKUP_DIR)
+STAGE=$(env_value S3_STAGING_DIR)
+RTMP=$(env_value RESTORE_TMP_DIR)
+
+if [ -n "$AIO" ]; then
+  erwartung "AIO-Borg-Repo hat borg-Layout (config + data/) - sonst greift der byte_check auf config nicht: $AIO" \
+    "[ -f '$AIO/config' ] && [ -d '$AIO/data' ]"
+  erwartung "kein aio-lockfile (AIO-Backup laeuft nicht dauerhaft)" "[ ! -e '$AIO/aio-lockfile' ]"
+else
+  echo "uebersprungen: AIO_BORG_DIR nicht gesetzt"
+fi
+
+if [ -n "$IMMICH" ]; then
+  erwartung "Immich-DB-Dumps liegen in IMMICH_DATA/backups - sonst schlaegt immich-crypt-listing fehl: $IMMICH/backups" \
+    "[ -d '$IMMICH/backups' ] && [ -n \"\$(ls -A '$IMMICH/backups' 2>/dev/null)\" ]"
+  printf '      neueste Dump-Datei: %s\n' "$(ls -1t "$IMMICH/backups" 2>/dev/null | head -1)"
+else
+  echo "uebersprungen: IMMICH_DATA nicht gesetzt"
+fi
+
+if [ -n "$VMCFG" ]; then
+  erwartung "VM_CONFIG_DIR enthaelt ansible/ (Export des Ansible-Playbooks): $VMCFG/ansible" "[ -d '$VMCFG/ansible' ]"
+  erwartung "VM_CONFIG_DIR enthaelt libvirt-config/ (Export des vm-dump-Jobs): $VMCFG/libvirt-config" "[ -d '$VMCFG/libvirt-config' ]"
+  erwartung "libvirt-config/lvm/ vorhanden (LVM-Metadaten)" "[ -d '$VMCFG/libvirt-config/lvm' ]"
+else
+  echo "uebersprungen: VM_CONFIG_DIR nicht gesetzt"
+fi
+
+if [ -n "$VMS" ]; then
+  erwartung "keine scratch-* oder *.partial-Reste im Dump-Verzeichnis (Guard wuerde sonst dauernd anspringen): $VMS" \
+    "[ -z \"\$(ls -A '$VMS'/scratch-* '$VMS'/*.partial 2>/dev/null)\" ]"
+  printf '      Dump-Dateien: %s\n' "$(ls -1 "$VMS" 2>/dev/null | head -8 | tr '\n' ' ')"
+else
+  echo "uebersprungen: VM_BACKUP_DIR nicht gesetzt"
+fi
+
+if [ -n "$STAGE" ]; then
+  erwartung "lokales S3-Staging-Repo ist initialisiert (config-Datei): $STAGE" "[ -f '$STAGE/config' ]"
+else
+  echo "uebersprungen: S3_STAGING_DIR nicht gesetzt"
+fi
+
+if [ -n "$RTMP" ]; then
+  erwartung "RESTORE_TMP_DIR existiert oder ist anlegbar: $RTMP" "[ -d '$RTMP' ]"
+else
+  echo "RESTORE_TMP_DIR nicht gesetzt (Default /tmp im Container)"
+fi
+
+sec "systemd: Units und Timer"
+if have systemctl; then
+  systemctl list-unit-files 'homelab-*' --no-pager 2>/dev/null
+  echo "--- naechste Laeufe ---"
+  systemctl list-timers 'homelab-*' --all --no-pager 2>/dev/null
+  echo "--- installierte Units: Pfade, Timeouts, Container-Namen ---"
+  for u in /etc/systemd/system/homelab-*.service; do
+    [ -e "$u" ] || continue
+    printf '\n-- %s\n' "$u"
+    grep -E '^(WorkingDirectory|TimeoutStartSec|ExecStart|ExecStopPost|ExecStartPre|After)=' "$u" 2>/dev/null
+  done
+  echo "--- fehlgeschlagene Units ---"
+  systemctl --failed --no-pager 2>/dev/null | head -20
+else
+  echo "(kein systemctl - Container?)"
+fi
+
+sec "node_exporter textfile collector"
+pfad TEXTFILE_DIR "$TEXTFILE_DIR"
+if [ -d "$TEXTFILE_DIR" ]; then
+  ls -l "$TEXTFILE_DIR" 2>/dev/null
+  echo "--- Metriknamen und Werte (keine Secrets) ---"
+  grep -h -v '^#' "$TEXTFILE_DIR"/*.prom 2>/dev/null | head -40
+fi
+if have pgrep; then
+  printf 'node_exporter: %s\n' "$(pgrep -a node_exporter 2>/dev/null | head -2)"
+fi
+
+sec "Cron"
+if [ -d /etc/cron.d ]; then
+  ls -l /etc/cron.d 2>/dev/null
+  echo "--- Eintraege mit Backup-Bezug ---"
+  grep -rEi 'paperless|qcow2-metrics|staging-metrics|document_exporter|homelab' /etc/cron.d /etc/crontab 2>/dev/null | head -20
+fi
+
+sec "Docker (nur Namen/Images, keine Konfiguration)"
+if have docker; then
+  docker compose version >/dev/null 2>&1 &&
+    (cd "$REPO/backup" 2>/dev/null && docker compose ps 2>/dev/null | head -20)
+  docker ps --format '{{.Names}}\t{{.Image}}\t{{.Status}}' 2>/dev/null | head -20
+  echo "--- Waisen-Container aus Backup-Units? ---"
+  docker ps -a --filter 'name=homelab-' --format '{{.Names}}\t{{.Status}}' 2>/dev/null
+else
+  echo "(kein docker oder kein Zugriff - auf dem KVM-Host normal)"
+fi
+
+sec "KVM/libvirt (nur auf dem Virtualisierungshost relevant)"
+if have virsh; then
+  virsh list --all 2>/dev/null
+  echo "--- Pools ---"
+  virsh pool-list --all 2>/dev/null
+  echo "--- Images/Overlays (Namen und Groessen) ---"
+  for d in /srv/images /srv/images/overlays; do
+    [ -d "$d" ] || continue
+    printf '%s:\n' "$d"
+    ls -lh "$d" 2>/dev/null | awk 'NR>1 {printf "  %-40s %s\n", $NF, $5}'
+  done
+fi
+
+sec "Fertig"
+echo "Ausgabe endet hier. Bitte vor dem Weitergeben Hostnamen/IPs pruefen."

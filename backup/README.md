@@ -142,7 +142,61 @@ sudo mkdir -p /var/lib/node_exporter/textfile
 # 4. Repo + .env + Secrets, dann weiter mit "Setup auf dem Backup-Host"
 ```
 
-Danach die `.env` aus `.env.example` ableiten und die **echten Quellpfade** einsetzen (`IMMICH_DATA`, `AIO_BORG_DIR`, `PAPERLESS_DATA`, `PAPERLESS_EXPORT_DIR`, `N8N_DATA`, `BAUKASTEN_QUEUE_DIR`, `TRAEFIK_CONFIG`) — sie stehen im Inventar-Abschnitt „Docker-Bind-Mounts der laufenden Container"; die Defaultwerte aus `.env.example` (`/srv/immich`, `/opt/paperless`, …) sind nur Platzhalter.
+### Konkrete `.env`-Werte (aus den Container-Mounts abgeleitet, Stand 01/2027)
+
+| Variable | Wert | Beleg aus dem Inventar |
+|---|---|---|
+| `IMMICH_DATA` | `/mnt/hdd/immich-library` | `immich_server`: `/mnt/hdd/immich-library → /data` (= `UPLOAD_LOCATION`, DB-Dumps in `backups/`) |
+| `PAPERLESS_DATA` | `/mnt/ssd/paperless` | `paperless-webserver-1`: `consume/`, `data/`, `media/` liegen darunter |
+| `PAPERLESS_EXPORT_DIR` | `/mnt/hdd/paperless/export` | `paperless-webserver-1`: `/mnt/hdd/paperless/export → /usr/src/paperless/export` |
+| `N8N_DATA` | `/opt/n8n` | `n8n`: `n8n-data → /home/node/.n8n` und `tenants → /tenants` |
+| `TRAEFIK_CONFIG` | `/opt/traefik` | `traefik`: `dynamic/`, `letsencrypt/`, `traefik.yml`, `secrets/` |
+| `BAUKASTEN_QUEUE_DIR` | `/mnt/hdd/baukasten-queue` | kein solcher Stack vorhanden → bewusst leerer Ordner **auf der HDD** (Tag ist optional und wird übersprungen), damit Docker nichts auf der vollen Root-Partition anlegt |
+| `AIO_BORG_DIR` | **offen, prüfen** | `nextcloud-aio-mastercontainer` mountet nur `/var/lib/docker/volumes/nextcloud_aio_mastercontainer/_data` und `docker.sock` — **kein** Backup-Mount sichtbar |
+| `VM_CONFIG_DIR` / `VM_BACKUP_DIR` | `/srv/vm-backups` / `/srv/vzdump` | NFS-Mounts von `thebigbang` |
+| `S3_STAGING_DIR` / `VPS_STAGING_DIR` / `RESTORE_DIR` | `/mnt/hdd/backup-repos/s3` / `/mnt/hdd/vps-staging` / `/mnt/hdd/restore` | große Platte; `/` hat nur 44G frei |
+| `RESTORE_TMP_DIR` | `/restore/tmp` | **Container**-Pfad auf dem rw gemounteten `RESTORE_DIR` |
+
+**Vor dem ersten Backup-Lauf prüfen — sonst ist Nextcloud unter Umständen gar nicht gesichert:**
+
+```bash
+# 1. Existiert das AIO-Borg-Repo ueberhaupt? AIO braucht einen Backup-Mount im
+#    Mastercontainer (ueblicherweise /mnt/backup oder /mnt/borgbackup). Laut
+#    Inventar hat der Mastercontainer KEINEN solchen Mount.
+docker exec nextcloud-aio-mastercontainer ls -la /mnt/backup /mnt/borgbackup 2>&1
+docker inspect -f '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}' nextcloud-aio-mastercontainer
+sudo find /mnt/hdd /mnt/ssd -maxdepth 4 -type d -name '*borg*' 2>/dev/null
+#    Falls leer: AIO-Weboberfläche (Port 8080) > Backup & update > Backup-
+#    Verzeichnis einrichten (z. B. /mnt/hdd/aio-backup) UND den Mastercontainer
+#    mit dem zugehörigen Bind-Mount neu erzeugen. Danach AIO_BORG_DIR setzen.
+
+# 2. Ist das Nextcloud-Datadir vom AIO-Backup ausgenommen? AIO sichert das
+#    Datadir (/mnt/ssd/ncdata) NORMALLERWEISE mit; eine Datei .noaiobackup im
+#    Wurzelverzeichnis des Datadirs schliesst es aus.
+ls -la /mnt/ssd/ncdata/.noaiobackup 2>&1
+
+# 3. Erzeugt Immich seine DB-Dumps wirklich? (backup.sh prüft Frische 48 h und
+#    meldet sonst immich-db-dump)
+ls -lt /mnt/hdd/immich-library/backups 2>&1 | head -5
+
+# 4. Läuft der Paperless-Export-Cron in dieses Verzeichnis?
+ls -lt /mnt/hdd/paperless/export 2>&1 | head -5
+```
+
+### Noch nicht abgedeckt (bewusst entscheiden, nicht still akzeptieren)
+
+Aus den Mounts ergeben sich Daten, die der Stack aktuell **nicht** sichert:
+
+| Was | Pfad | Einschätzung |
+|---|---|---|
+| **Nextcloud External Storage** | `/mnt/hdd/ncexternal` (`nextcloud-aio-nextcloud → /mnt/hdd/ncexternal`) | Laut AIO-Doku werden per External-Storage-App eingebundene Ordner **nicht** mitgesichert. Eigene Quelle nötig, sonst sind diese Dateien nur auf der HDD |
+| **Nextcloud-Datadir** | `/mnt/ssd/ncdata` | **Nur** über das AIO-Borg-Repo gedeckt (Punkt 1 und 2 oben prüfen). Die README-Aussage „Nextcloud ausschließlich über das AIO-Borg-Repo" gilt nur, wenn dieses Repo existiert und kein `.noaiobackup` liegt |
+| **OpenWebUI** | `/opt/open-webui/data` | enthält die DB (Chats, Nutzer, Prompts) — aktuell kein Backup |
+| **SearXNG** | `/opt/searxng/core-config` | nur Konfiguration, kleines Volumen |
+| **Paperless-SFTP-Keys** | `/opt/paperless/sftp-ssh`, `/opt/paperless/sftp-keys` | Host-Keys und `authorized_keys` des Scan-Eingangs; regenerierbar, aber Scanner müssten neu vertrauen |
+| **Immich-Postgres-Bind** | `/opt/immich/postgres` | rohe DB-Daten — gedeckt, **falls** die Immich-Dumps laufen (Punkt 3); sonst DB-Verlust bei Datenverlust |
+| **Eigene CA-Zertifikate** | `/home/nextcloud/cacerts` | klein; am einfachsten über `config_dirs` in `ansible/host_vars/nextcloud.yml` |
+| Docker-Volumes AIO/Paperless | `/var/lib/docker/volumes/...` | AIO-Volumes stecken im AIO-Borg-Repo; `paperless_pgdata` ist über `document_exporter` gedeckt |
 
 ## Voraussetzungen
 
@@ -764,7 +818,7 @@ Einrichtung: `.env`-Variablen `VPS_STRATO_SSH`, `VPS_STRATO_STACK_DIR`, `VPS_STR
 - **Immich:** `thumbs/` und `encoded-video/` werden ausgeschlossen (werden von Immich neu generiert). `IMMICH_DATA` auf das gesamte `UPLOAD_LOCATION` auf der HDD zeigen lassen. Die DB-Dumps erzeugt Immich selbst (Database Dump Settings, täglich/keep 30) in `UPLOAD_LOCATION/backups`; sie gehen mit den Fotos auf **alle aktivierten Ziele**. Keine DB-Container-Variablen und kein docker.sock mehr nötig.
 - **Immich auf S3:** verschlüsselte Datei-Kopie per rclone crypt (`immich-crypt`), kein restic und kein Staging-Repo (Fotos sind vorkomprimiert, Dedup bringt nichts). Historie entsteht serverseitig über Object-Lock-Versionen (30 Tage); Snapshot-Semantik gibt es nur im GDrive-restic. Restore: `rclone copy immich-crypt: <ziel>`. Die Lifecycle-Regel löscht ersetzte Versionen erst nach 35 Tagen (`NoncurrentDays`), diese Historie bleibt also erhalten — `NoncurrentDays` nie unter `S3_OBJECT_LOCK_DAYS` + Puffer setzen.
 - **GDrive-Tagesquota:** Der Erstlauf überträgt alle Quellen je Ziel; die GDrive-Uploadquote (~750 G/Tag) kann das auf zwei Nächte verteilen. restic setzt im Folgelauf nahtlos fort; dafür `RCLONE_BWLIMIT` passend setzen. **Erstlauf nicht per Unit fahren:** `TimeoutStartSec=7h` gilt auch für `systemctl start homelab-backup.service` — der Lauf würde am ersten Tag gekillt. Stattdessen `homelab-backup.timer` stoppen und `docker compose run --rm backup /scripts/backup.sh` in `tmux`/`screen` laufen lassen; dabei entstehen keine Metriken und damit auch keine Fehlalarme. Läuft der Erstlauf doch per Unit, melden `BackupRunningTooLong` (Start ohne Erfolg > 7 h) und danach `BackupTooOld`. `RCLONE_BWLIMIT` ist eine Rate, kein Tagesbudget — `--max-transfer` ist bewusst nicht gesetzt, weil ein harter Abbruch mitten im restic-Lauf zu `note_failure` führen würde. Für den VPS-Pull gibt es ein eigenes Limit (`VPS_RCLONE_BWLIMIT`), damit der Job den Uplink nicht zusätzlich zum Hauptlauf beansprucht.
-- **Nextcloud:** ausschließlich über das AIO-Borg-Repo auf der HDD; kein separater restic-Data-Mount mehr.
+- **Nextcloud:** ausschließlich über das AIO-Borg-Repo; kein separater restic-Data-Mount. **Zwei Einschränkungen** (Details in „Noch nicht abgedeckt"): AIO sichert zwar das Datadir `/mnt/ssd/ncdata` mit (außer bei einer `.noaiobackup`-Datei darin), aber **keine** per External-Storage-App eingebundenen Ordner — `/mnt/hdd/ncexternal` braucht eine eigene Quelle. Und das Borg-Repo muss tatsächlich existieren: Der Mastercontainer braucht dafür einen Backup-Mount, der laut Inventar 01/2027 fehlt.
 - **GDrive-Layout ist asymmetrisch zu S3:** Auf S3 sind `restic/`, `immich/` und `nextcloud-aio-borg/` Geschwisterpräfixe im Bucket; auf GDrive ist das restic-Repo die Wurzel `<RCLONE_PATH>` und die Borg-Kopie liegt **verschachtelt** in `<RCLONE_PATH>/nextcloud-aio-borg` (`AIO_BORG_GDRIVE_REMOTE` in `scripts/lib.sh`). Kein Konflikt — restic und `prune.sh` fassen den Ordner nicht an — aber `rclone size gdrive:<RCLONE_PATH>` zählt beides, und ein `rclone purge` auf den Repo-Root würde die Borg-Kopie mitlöschen. Pfad nicht nachträglich ändern (Neu-Upload von TB-Daten).
 - **`config/rclone.conf` ist read-only gemountet:** rclone kann ein erneuertes GDrive-Token nicht in die Config zurückschreiben (Warnung im Log, das Token bleibt für den Lauf im Speicher; der Refresh-Token selbst ändert sich nicht). Bewusst so — die Secrets sind vor Schreibzugriffen aus dem Container geschützt. Treten bei sehr langen Läufen trotzdem Token-Fehler auf: `rclone config` einmal auf dem Host laufen lassen (schreibt die frische `token`-Zeile) oder die Config für diesen Lauf rw mounten.
 - **`config/excludes/immich.txt` wird von zwei Engines gelesen:** restic (Tag `immich`) und rclone (`--exclude-file` der crypt-Kopie). Beide verstehen `**/<dir>/**`-Globs, aber die Semantik unterscheidet sich im Detail — keine Engine-spezifischen Sonderformen einbauen, sonst greift der Exclude bei einem der beiden Wege nicht mehr.

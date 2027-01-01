@@ -16,13 +16,25 @@ WorkingDirectory=/srv/homelab/backup
 # 6h Lauf + 1h Reserve. Fuer den mehrnaechtigen GDrive-Erstlauf reicht das
 # NICHT - Timer stoppen und manuell fahren (README, "GDrive-Tagesquota").
 TimeoutStartSec=7h
+# Metrik-Ziel: node_exporter-textfile-Collector. Default ist das Verzeichnis des
+# Ubuntu/Debian-Pakets prometheus-node-exporter - dorthin schreiben auch dessen
+# Helfer-Units (apt.prom, nvme.prom, smartmon ...), node_exporter auf einen
+# anderen Pfad umzubiegen wuerde die verlieren. Bei einem upstream-Binary oder
+# einer Container-Installation per Drop-in anpassen:
+#   systemctl edit <unit>  ->  [Service]
+#   Environment=PROM_TEXTFILE_DIR=/var/lib/node_exporter/textfile
+# Stimmt das Verzeichnis nicht, sind ALLE Frische-Metriken unsichtbar und die
+# *NeverRan-Alerts feuern dauerhaft, obwohl die Backups laufen.
+# monitoring/host-inventory.sh prueft den Abgleich (Abschnitt node_exporter).
+# Gilt fuer ExecStartPre UND ExecStartPost unten.
+Environment=PROM_TEXTFILE_DIR=/var/lib/prometheus/node-exporter
 # Start-Zeitpunkt ALS METRIK VOR dem Lauf: ExecStartPost schreibt die
 # Erfolgs-Metrik erst nach einem vollstaendig erfolgreichen Lauf. Ohne
 # Start-Metrik ist "Lauf gestartet, aber nie erfolgreich beendet" nicht von
 # "Timer hat nie ausgeloest" zu unterscheiden, und ein mehrstuendiger Lauf
 # (GDrive-Erstlauf) faellt erst 24h spaeter ueber BackupTooOld auf.
 # Alert: BackupRunningTooLong (Start juenger als letzter Erfolg + aelter als 7h).
-ExecStartPre=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "backup_last_start_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-backup-start.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-backup-start.prom'
+ExecStartPre=/bin/sh -c 'mkdir -p "$PROM_TEXTFILE_DIR" && printf "backup_last_start_timestamp_seconds %s\n" "$(date +%%s)" > "$PROM_TEXTFILE_DIR/homelab-backup-start.prom" && chmod 644 "$PROM_TEXTFILE_DIR/homelab-backup-start.prom"'
 # flock serialisiert gegen check/prune/restore-check (alle arbeiten auf dem
 # GDrive-restic-Repo; restic bricht bei gehaltenem Lock ab). Braucht util-linux.
 # --name + ExecStopPost: wenn systemd die Unit per Timeout beendet, erreicht
@@ -31,5 +43,6 @@ ExecStartPre=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "bac
 # naechste Lauf "restic unlock --remove-all" ausfuehrt.
 ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm --name homelab-backup-run backup /scripts/backup.sh
 ExecStopPost=/bin/sh -c '/usr/bin/docker rm -f homelab-backup-run >/dev/null 2>&1 || true'
-# Backup-Frische als Prometheus-Metrik (node_exporter textfile collector)
-ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "backup_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-backup.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-backup.prom'
+# Backup-Frische als Prometheus-Metrik (node_exporter textfile collector);
+# Zielverzeichnis siehe Environment=PROM_TEXTFILE_DIR oben.
+ExecStartPost=/bin/sh -c 'mkdir -p "$PROM_TEXTFILE_DIR" && printf "backup_last_success_timestamp_seconds %s\n" "$(date +%%s)" > "$PROM_TEXTFILE_DIR/homelab-backup.prom" && chmod 644 "$PROM_TEXTFILE_DIR/homelab-backup.prom"'

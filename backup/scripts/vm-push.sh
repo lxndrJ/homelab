@@ -70,6 +70,13 @@ fi
 [ -f "$SSH_KEY" ] || die "SSH-Key fehlt: $SSH_KEY (Setup: backup/ssh/README.md)"
 [ -f "$KNOWN_HOSTS" ] || die "known_hosts fehlt: $KNOWN_HOSTS (ssh-keyscan des Backup-Hosts)"
 command -v rsync >/dev/null 2>&1 || die "rsync fehlt auf dem KVM-Host (apt install rsync)"
+# Guard: rsync MUSS echtes rsync sein. Fremd-Binarys gleichen Namens (z. B.
+# Rust-Nachbauten) scheitern mit unlesbaren Fehlern ("error: unexpected
+# argument '-v' found") und kennen die Optionen unten nicht (--info,
+# --partial). --version von echtem rsync beginnt mit "rsync  version ...".
+# Real passiert 01/2027: Fremd-Binary im PATH, echtes rsync nicht installiert.
+rsync --version 2>/dev/null | head -1 | grep -qi "^rsync" ||
+  die "rsync im PATH ($(command -v rsync)) ist kein echtes rsync (--version beginnt nicht mit 'rsync'). Konflikte anzeigen: type -a rsync; Fix: apt install rsync und das Fremd-Binary umbenennen/entfernen."
 
 FAILURES=""
 note_failure() {

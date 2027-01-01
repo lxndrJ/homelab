@@ -1,0 +1,59 @@
+[Unit]
+Description=Homelab VM-Image-Dumps (Vollbackup, monatlich am 1. um 18:00)
+Requires=libvirtd.service
+After=libvirtd.service
+
+[Service]
+Type=oneshot
+# Pfade bei Umzug anpassen (WorkingDirectory-Praefix /srv/homelab wie in den
+# anderen Units per sed aenderbar). MUESSEN zu homelab-vm-dump.service und
+# homelab-vm-push.service passen - alle drei arbeiten auf denselben
+# Verzeichnissen und teilen sich das flock.
+Environment=CONF_DIR=/srv/vm-backups/libvirt-config
+Environment=DUMP_DIR=/srv/vzdump
+# DIESE Unit macht die Images: qcow2-Dumps nach DUMP_DIR. Der taegliche
+# Config-Export (homelab-vm-dump.service) laeuft mit DUMP_IMAGES=no.
+# Anforderung 01/2027: Vollbackup der VM-Images max. einmal im Monat -
+# taeglich waeren das 281G Dump-I/O pro Nacht (S gemessen 01/2027) plus
+# entsprechend Aenderungen im restic-Repo.
+Environment=DUMP_IMAGES=yes
+# Live-Dumps laufender VMs per virsh backup-begin (Pull-Mode via NBD);
+# Block-Geraete (LVs/Passthrough) werden dabei uebersprungen.
+Environment=LIVE_BACKUP=yes
+# FS-konsistente Live-Dumps: Gast-I/O wird fuer Sekunden eingefroren
+# (qemu-guest-agent noetig; ohne Agent faellt der Dump auf crash-consistent
+# zurueck, Abbruch erfolgt nicht).
+Environment=FREEZE=yes
+# DOMAINS: VMs, deren Datei-Root-Disks gedumpt werden sollen (leer = alle VMs).
+# Massgeblich ist die Ausgabe von "virsh list --all" auf dem KVM-Host.
+# Ist-Zustand dieses Homelabs (thebigbang, 01/2027): die vier laufenden
+# Domains. Die gestoppten (fedora, lfcs, win10) sind bewusst nicht dabei -
+# gestoppte VMs wuerden per qemu-img convert vollstaendig gedumpt und koennen
+# DUMP_DIR (data_vg-backup_lv, 500G) sprengen. Ihre DEFINITIONEN sichert der
+# taegliche Config-Export trotzdem (dort ist DOMAINS leer).
+# DUMP_DIR liegt auf einer eigenen LV, NICHT auf der Backup-HDD (die haengt
+# per Passthrough exklusiv in der VM nextcloud).
+# Quoting ist Pflicht: ohne Anfuehrungszeichen wuerde systemd nur den ersten
+# Namen zuweisen und die restlichen als eigene (ungueltige) Zuweisungen
+# verwerfen (systemd-analyze verify meldet das).
+Environment="DOMAINS=nextcloud-ubuntu24.04 monitor-ubuntu24.04 gpu-ubuntu24.04 storj"
+# Type=oneshot hat kein Start-Timeout (und RuntimeMaxSec= wirkt bei oneshot
+# nicht): ein haengendes virsh/qemu-img wuerde die Unit unbegrenzt aktiv
+# halten UND das flock blockieren - dann fallen taeglicher Config-Export und
+# Push aus, sichtbar waere nur VmDumpTooOld/VmPushTooOld. 4h ab 18:00 laesst
+# Luft bis zum monatlichen Push (21:00) und zum Backup-Lauf 03:00; dauert der
+# Dump laenger, greift der Guard in backup.sh (vm-dump-laeuft) und das Limit
+# muss hier angepasst werden.
+TimeoutStartSec=4h
+# Dasselbe flock wie homelab-vm-dump.service und homelab-vm-push.service:
+# kein Push halber qcow2-Dateien, kein paralleles Schreiben nach DUMP_DIR.
+ExecStart=/usr/bin/flock /run/lock/homelab-vm-dump.lock /srv/homelab/backup/scripts/libvirt-vm-backup.sh
+# Image-Dump-Frische als Prometheus-Metrik (node_exporter textfile collector
+# auf dem KVM-Host). EIGENE Metrik und EIGENE Datei, nicht die des taeglichen
+# Config-Exports: die Schwellen unterscheiden sich (25 h vs. 35 Tage), und
+# beide Units wuerden sich sonst gegenseitig die .prom-Datei ueberschreiben.
+# Ohne sie faellt ein still fehlgeschlagener Monats-Dump erst beim Restore auf.
+# Metrik-Ziel: Default des Ubuntu-Pakets prometheus-node-exporter; bei
+# upstream-Binary/Container per Drop-in anpassen (README "Monitoring").
+Environment=PROM_TEXTFILE_DIR=/var/lib/prometheus/node-exporter
+ExecStartPost=/bin/sh -c 'mkdir -p "$PROM_TEXTFILE_DIR" && printf "vm_images_last_success_timestamp_seconds %s\n" "$(date +%%s)" > "$PROM_TEXTFILE_DIR/homelab-vm-dump-images.prom" && chmod 644 "$PROM_TEXTFILE_DIR/homelab-vm-dump-images.prom"'

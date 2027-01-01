@@ -111,7 +111,7 @@ Zwei Hosts, inventarisiert mit `monitoring/host-inventory.sh`:
 
 - **Staging und Restore liegen auf `/mnt/hdd`**, nicht unter `/srv` (das ist die Root-Partition mit 44G frei, und das lokale S3-Staging-Repo wächst append-only ohne Prune): `S3_STAGING_DIR=/mnt/hdd/backup-repos/s3`, `VPS_STAGING_DIR=/mnt/hdd/vps-staging`, `RESTORE_DIR=/mnt/hdd/restore`, `RESTORE_TMP_DIR=/restore/tmp` (**Container**-Pfad, liegt auf dem Host unter `RESTORE_DIR`).
 - **Der Backup-Host ist zugleich der App-Host.** Die frühere Annahme „die Backup-HDD hängt exklusiv per Passthrough in einer eigenen Backup-VM" gilt nur halb: Die HDD steckt per Passthrough in `nextcloud` — und dieselbe VM führt die Backups aus. Vorteil: keine NFS-Hops für Immich/AIO/Paperless. Nachteil: App- und Backup-I/O teilen sich die Platte, und ein Ausfall der VM betrifft beides; abgefedert durch die Offsite-Kopien (S3 + GDrive) und den monatlichen `restore-check.sh`.
-- **`DOMAINS`** in `homelab-vm-dump.service`: `nextcloud-ubuntu24.04 monitor-ubuntu24.04 gpu-ubuntu24.04 storj` (Namen aus `virsh list --all`; die gestoppten `fedora`/`lfcs`/`win10` bewusst nicht — gestoppte VMs würden vollständig gedumpt und könnten die Dump-LV sprengen).
+- **`DOMAINS`** in `homelab-vm-dump-images.service`: `nextcloud-ubuntu24.04 monitor-ubuntu24.04 gpu-ubuntu24.04 storj` (Namen aus `virsh list --all`; die gestoppten `fedora`/`lfcs`/`win10` bewusst nicht — gestoppte VMs würden vollständig gedumpt und könnten die Dump-LV sprengen). Der **tägliche Config-Export** (`homelab-vm-dump.service`) hat `DOMAINS=` leer und exportiert damit alle Domains inklusive der gestoppten — ihre Definitionen kosten nur KBytes.
 - **`IMAGES_DIR`** = `/var/lib/libvirt/images` (nicht `/srv/images`, das existiert nicht). Das Overlay-/Golden-Image-Modell wird derzeit nicht genutzt, die VMs haben Voll-Disks in der vm_pool-LV.
 - **Alerts** sind auf die echten Mountpoints gestellt: `HostPoolFillingUp`/`HostPoolCritical` beobachten `/var/lib/libvirt/images` **und** `/srv/vzdump`, `BackupStagingOutgrowsDisk` vergleicht mit `mountpoint="/mnt/hdd"`.
 - **Der Backup-Host sichert sich selbst** über die Ansible-Gruppe `[backup_host]` mit `ansible_connection=local` (`../ansible/README.md`) — sonst wären fstab, Crons, Units und die Compose-Projekte ausgerechnet dort nicht im Backup.
@@ -153,8 +153,8 @@ Zwei Hosts, inventarisiert mit `monitoring/host-inventory.sh`:
 - **B) `sudo lvextend -r -L +250G /dev/data_vg/backup_lv`** (online, VFree 363G → 113G): Spiegel-Modus bleibt, zwei persistente lokale Kopien auf zwei Medien, auch der Failed-Push-Fall passt (562G < ~700G nutzbar).
 
 ```bash
-# (Erneut) messen: Dump EINMAL laufen lassen. Unit installiert? Dann:
-sudo systemctl start homelab-vm-dump.service
+# (Erneut) messen: Image-Dump EINMAL laufen lassen. Unit installiert? Dann:
+sudo systemctl start homelab-vm-dump-images.service
 # sonst manuell (LIVE_BACKUP=yes noetig - alle vier Domains laufen):
 #   sudo CONF_DIR=/srv/vm-backups/libvirt-config DUMP_DIR=/srv/vzdump \
 #     DUMP_IMAGES=yes LIVE_BACKUP=yes FREEZE=yes /srv/homelab/backup/scripts/libvirt-vm-backup.sh
@@ -237,7 +237,7 @@ Sicherheit: gelöscht wird **ausschließlich nach `rsync`-Exit 0**, und nur der 
 
 `PURGE_AFTER_PUSH` macht die LV *leer*, aber nicht *kleiner* — freier Platz in `data_vg` entsteht erst durch `lvreduce` (ext4-Schrumpfen braucht `umount` und ist die riskanteste LVM-Operation; bei flüchtigen Dump-Daten vertretbar, aber bewusst als eigener Schritt). Restrisiko im Purge-Modus: nach einem **fehlgeschlagenen** Push bleiben die Dumps auf dem Scratch liegen, der nächste Lauf schreibt `.partial` dazu → Peak 2S; läuft dieser eine Lauf in ENOSPC, betrifft das nur den Dump-Job (`HostPoolCritical` und die Dump-Metrik melden es), nicht VMs oder Host. Wer den Peak wirklich drücken will, muss Dump und Push **pro VM verzahnen** (Peak = eine VM statt alle) — das ist eine Änderung an `libvirt-vm-backup.sh`/`vm-push.sh`, nicht an der LV-Wahl.
 
-**Ablauf:** `homelab-vm-dump.timer` 00:30 → `homelab-vm-push.timer` 02:00 (wartet am gemeinsamen `flock /run/lock/homelab-vm-dump.lock`, falls der Dump noch läuft) → Ansible-Export 02:30 → `backup.sh` 03:00 liest **lokale** Pfade auf `nextcloud`.
+**Ablauf:** `homelab-vm-dump.timer` 00:30 (Config-Export) → `homelab-vm-push.timer` 02:00 (wartet am gemeinsamen `flock /run/lock/homelab-vm-dump.lock`, falls der Export noch läuft) → Ansible-Export 02:30 → `backup.sh` 03:00 liest **lokale** Pfade auf `nextcloud`. Das **Image-Vollbackup** hängt separat am Monatsrand: `homelab-vm-dump-images.timer` am 1. um 18:00, der zweite Push-Auslöser am 1. um 21:00 — beides deutlich vor 03:00, damit der Guard `vm-dump-laeuft` nicht in der Nacht der frischen Dumps greift.
 
 **Einrichtung auf `nextcloud`** (Push-User + Zielverzeichnis auf der Backup-HDD, Vorlagen in `ssh/README.md`):
 
@@ -781,9 +781,13 @@ gantt
     Immich-DB-Dump, keep 30                      :immich, 02:00, 02:30
 
     section KVM-Host
-    vm-dump + libvirt/LVM-Export, Budget 4h      :crit, vm, 00:30, 04:30
+    vm-dump Config-Export taeglich, Budget 4h    :crit, vm, 00:30, 04:30
     vm-push Configs+Dumps per rsync, Budget 6h   :crit, vmpush, 02:00, 08:00
     qcow2-metrics, alle 15 min per Cron          :qcow2, 00:00, 00:15
+
+    section KVM-Host, nur am 1. (monatlich)
+    vm-dump-images Vollbackup, Budget 4h         :crit, vmimg, 18:00, 22:00
+    vm-push der frischen Dumps, Budget 6h        :crit, vmpushm, 21:00, 23:59
 
     section Docker-Host, Cron
     Paperless document_exporter                  :paperless, 01:00, 02:00
@@ -807,7 +811,9 @@ gantt
 | Zeit | Job | Host | Guard / Metrik |
 |---|---|---|---|
 | Start 00:00–00:30 | Nextcloud-AIO-Borg-Backup, muss **vor 02:00 fertig** sein | NC-VM → HDD | `aio-lockfile` → `note_failure aio-borg-lockfile` |
-| 00:30 | `homelab-vm-dump.timer`: VM-XMLs, NVRAM, Pools, LVM-Metadaten, Image-Dumps | KVM-Host | `flock homelab-vm-dump.lock`, `TimeoutStartSec=4h`; `vm_dump_…`; `backup.sh` überspringt Tag `vms`, solange geschrieben wird (`vm-dump-laeuft`) |
+| 00:30 | `homelab-vm-dump.timer`: **nur Config-Export** — VM-XMLs (alle Domains), NVRAM, Pools, LVM-Metadaten | KVM-Host | `flock homelab-vm-dump.lock`, `TimeoutStartSec=4h`; `vm_dump_…`; `backup.sh` prüft die Frische als `vm-push-stale` |
+| 18:00 (am 1.) | `homelab-vm-dump-images.timer`: **Image-Vollbackup** — qcow2-Dumps der vier laufenden Domains (`LIVE_BACKUP`/`FREEZE`), max. 1×/Monat | KVM-Host | `flock homelab-vm-dump.lock`, `TimeoutStartSec=4h`; `vm_images_…`; Guard `vm-dump-laeuft` im Backup-Lauf |
+| 21:00 (am 1.) | `homelab-vm-push.timer`, zweiter Auslöser: schiebt die frischen Dumps noch am selben Abend (sonst käme der Push um 02:00 dem Backup um 03:00 in die Quere) | KVM-Host | `flock homelab-vm-dump.lock`, `TimeoutStartSec=6h`; `vm_push_…` |
 | 02:00 | `homelab-vm-push.timer`: `vm-push.sh` schiebt Configs + Dumps per rsync/SSH auf den Backup-Host | KVM-Host | `flock homelab-vm-dump.lock`, `TimeoutStartSec=6h`; `vm_push_…`; Frische wird im Backup-Lauf als `vm-push-stale` geprüft |
 | 01:00 | Paperless `document_exporter` (Host-Cron) | Docker-Host | Frische 48 h → `note_failure paperless-export` |
 | 02:00 | Immich Database Dump (app-eigen, keep 30) | Immich-Container | Frische 48 h → `note_failure immich-db-dump` |
@@ -820,11 +826,12 @@ gantt
 | alle 15 min | `monitoring/qcow2-metrics.sh` (Cron) | KVM-Host | — |
 | alle 6 h | `monitoring/staging-metrics.sh` (Cron) | Docker-Host | `BackupStagingMetricsMissing` |
 
-Reihenfolge-Regeln: Alle Exporte (vm-dump, ansible, App-Dumps) müssen **vor** 03:00 fertig sein. Der VPS-Pull (05:00) liegt hinter dem Hauptlauf, weil sich beide Uplink und Backup-HDD teilen; der Restore-Test (08:00) liegt wiederum hinter dem VPS-Pull. Prune startet sonntags erst um 10:00, damit ein langer Check ihm nicht das Timeout-Budget auffrisst. Alle restic-Läufe sind per flock serialisiert.
+Reihenfolge-Regeln: Alle Exporte (vm-dump, ansible, App-Dumps) müssen **vor** 03:00 fertig sein. Das gilt auch am 1. des Monats, wenn das Image-Vollbackup läuft — deshalb liegt es am **Vorabend** (Dump 18:00, Push 21:00) und nicht um 00:30: so bleibt zwischen Dump-Ende (Budget bis 22:00), Push-Ende und dem Backup-Lauf um 03:00 Puffer, und der Guard `vm-dump-laeuft` überspringt den Tag `vms` nicht in der Nacht der frischen Dumps. Der VPS-Pull (05:00) liegt hinter dem Hauptlauf, weil sich beide Uplink und Backup-HDD teilen; der Restore-Test (08:00) liegt wiederum hinter dem VPS-Pull. Prune startet sonntags erst um 10:00, damit ein langer Check ihm nicht das Timeout-Budget auffrisst. Alle restic-Läufe sind per flock serialisiert.
 
 - `homelab-vps-backup.timer`: nur sinnvoll, wenn `VPS_STRATO_SSH` in der `.env` gesetzt ist (leer = stiller Skip, keine Metrik → `VpsBackupNeverRan`).
 - `homelab-backup-maintenance.timer` **nicht wieder mit dem Check zusammenlegen:** liefen beide als zwei `ExecStart=` in einer oneshot-Unit, fiel der Check bei jedem Prune-Fehler still aus.
 - Bestehende Installationen nachziehen: Units neu kopieren (inkl. VPS-Unit), `daemon-reload`, neue Timer enablen (`homelab-backup-check.timer`, `homelab-backup-restore-check.timer`), `homelab-vps-backup.timer` bleibt aktiv (nur die Zeit ändert sich), `systemctl list-timers 'homelab-*'` gegen die Tabelle oben prüfen.
+- **Umstellung auf monatliche Image-Dumps (01/2027):** `homelab-vm-dump.service` exportiert seitdem nur noch Configs (`DUMP_IMAGES=no`), die Images macht die neue `homelab-vm-dump-images.service` (1. um 18:00). Auf einem bereits eingerichteten Host: Repo aktualisieren, `sudo sh backup/install/kvm-host.sh -e` erneut laufen lassen (idempotent; installiert die neue Unit + Timer und enabeled sie), dann **einmal manuell** `sudo systemctl start homelab-vm-dump-images.service` — sonst ist `vm_images_last_success_timestamp_seconds` leer und `VmImagesNeverRan` feuert. Kontrollieren: `systemctl list-timers 'homelab-*'` (drei KVM-Timer: dump 00:30, dump-images am 1. 18:00, push 02:00 **und** am 1. 21:00 — `systemctl list-timers` zeigt bei zwei `OnCalendar=` nur den nächsten Treffer) und `systemctl cat homelab-vm-dump.service`, falls ein alter Drop-in noch `DOMAINS`/`DUMP_IMAGES=yes` setzt.
 
 **Timeouts:** `Type=oneshot` hat standardmäßig **kein** Start-Timeout, und `RuntimeMaxSec=` wirkt bei oneshot laut `systemd.service(5)` ausdrücklich nicht. Ohne `TimeoutStartSec=` hält ein Hänger (TLS, Drosselung, DNS) Unit **und** flock unbegrenzt → alle Folgeläufe starten nie, und sichtbar wird nur `BackupTooOld`. Deshalb trägt jede Unit ein Limit: vm-dump 4h, ansible-export 2h, backup 7h, check 8h, prune 4h, vps 2h, restore-check 8h. **Das Budget muss Wartezeit am flock plus eigene Laufzeit abdecken** — deshalb liegt der Prune erst um 10:00 und der Restore-Test um 08:00, sonst frisst das Warten das Limit auf und die Unit wird beendet, bevor sie je drankam. Bei Timeout-Abbruch beendet systemd die Unit, flock wird frei, die Frische-Metrik fehlt → Alert.
 
@@ -859,18 +866,40 @@ rclone copy hetzner:homelab-backups/nextcloud-aio-borg /mnt/restore/nextcloud-ai
 - LVM-Metadaten (`vgcfgbackup` + `vgs`/`lvs`/`pvs`-Listen) nach `CONF_DIR/lvm` — Rebuild-Quelle für die Storage-Topologie des Hosts (`vgcfgrestore`)
 - optional mit `DUMP_IMAGES=yes`: qcow2-Images gestoppter VMs nach `VM_BACKUP_DIR` (`qemu-img convert`); mit `LIVE_BACKUP=yes` auch **laufender** VMs (Live-Backup per `virsh backup-begin`, Pull-Mode via NBD). Mit `FREEZE=yes` wird der Gast-I/O dafür sekundenkurz eingefroren (`virsh domfsfreeze`, benötigt qemu-guest-agent) → filesystem-konsistente statt nur crash-consistenter Dumps; ohne Agent läuft der Dump trotzdem (crash-consistent). Datenbank-Konsistenz kommt nie aus dem Image, sondern aus den DB-Dumps bzw. dem AIO-Borg-Repo.
 
+**Zwei Units, zwei Rhythmen** (Aufteilung 01/2027 — ein Image-Vollbackup kostet ~281 G Dump-I/O und soll max. 1×/Monat laufen, die Configs bleiben täglich):
+
+| Unit | Timer | Inhalt | Metrik / Alert |
+|---|---|---|---|
+| `homelab-vm-dump.service` | täglich 00:30 | nur Config-Export (`DUMP_IMAGES=no`, `DOMAINS=` leer → **alle** Domains inkl. gestoppter) | `vm_dump_…` / `VmDumpTooOld` (25 h) |
+| `homelab-vm-dump-images.service` | **1. des Monats 18:00** | Image-Vollbackup (`DUMP_IMAGES=yes`, `LIVE_BACKUP=yes`, `FREEZE=yes`, `DOMAINS=` die vier laufenden) | `vm_images_…` / `VmImagesTooOld` (35 Tage) |
+| `homelab-vm-push.service` | täglich 02:00 **und** 1. des Monats 21:00 | rsync-Push von `CONF_DIR` + `DUMP_DIR` | `vm_push_…` / `VmPushTooOld` (25 h) |
+
+Alle drei teilen sich `flock /run/lock/homelab-vm-dump.lock` — Reihenfolge ergibt sich aus dem Lock, nicht aus `After=`. Der abendliche Slot für das Vollbackup (18:00 Dump, 21:00 Push) ist Absicht: Beides muss fertig sein, bevor `backup.sh` um 03:00 `/data/vms` liest, sonst überspringt der Guard `vm-dump-laeuft` den Tag `vms` genau in der Nacht der frischen Dumps.
+
 ```bash
-# systemd auf dem KVM-Host (täglich 00:30, vor Ansible 02:30 / Backup 03:00)
-sudo cp backup/systemd/homelab-vm-dump.{service,timer} /etc/systemd/system/
-sudo sed -i 's|/srv/homelab|/PFAD/ZU/homelab|' /etc/systemd/system/homelab-vm-dump.service
-# Environment=DOMAINS=... in der Unit an die eigenen VM-Namen anpassen
+# systemd auf dem KVM-Host - empfohlen per Install-Skript (idempotent,
+# ersetzt den Repo-Pfad, schreibt Env-Overrides als Drop-in):
+sudo sh backup/install/kvm-host.sh -n        # Dry-Run
+sudo sh backup/install/kvm-host.sh -e        # installieren + Timer enablen
+
+# manuell (dann für ALLE drei Units den Repo-Pfad anpassen):
+sudo cp backup/systemd/homelab-vm-dump.{service,timer} \
+        backup/systemd/homelab-vm-dump-images.{service,timer} \
+        backup/systemd/homelab-vm-push.{service,timer} /etc/systemd/system/
+sudo sed -i 's|/srv/homelab|/PFAD/ZU/homelab|' /etc/systemd/system/homelab-vm-*.service
+# Environment="DOMAINS=..." in homelab-vm-dump-images.service an die eigenen VM-Namen anpassen
 sudo systemctl daemon-reload
-sudo systemctl enable --now homelab-vm-dump.timer
+sudo systemctl enable --now homelab-vm-dump.timer homelab-vm-dump-images.timer homelab-vm-push.timer
 ```
 
-Cron-Alternative: `30 0 * * * root CONF_DIR=/srv/vm-backups/libvirt-config DUMP_DIR=/srv/vzdump DUMP_IMAGES=no /srv/homelab/backup/scripts/libvirt-vm-backup.sh >> /var/log/libvirt-vm-backup.log 2>&1`
+Cron-Alternative (Config-Export täglich, Vollbackup am 1.):
 
-- `DOMAINS` leer = alle VMs; sonst Liste von Domain-Namen. Gilt für XML-Export **und** Image-Dumps.
+```cron
+30 0 * * *  root CONF_DIR=/srv/vm-backups/libvirt-config DUMP_DIR=/srv/vzdump DUMP_IMAGES=no /srv/homelab/backup/scripts/libvirt-vm-backup.sh >> /var/log/libvirt-vm-backup.log 2>&1
+0 18 1 * *  root CONF_DIR=/srv/vm-backups/libvirt-config DUMP_DIR=/srv/vzdump DUMP_IMAGES=yes LIVE_BACKUP=yes FREEZE=yes /srv/homelab/backup/scripts/libvirt-vm-backup.sh >> /var/log/libvirt-vm-images.log 2>&1
+```
+
+- `DOMAINS` leer = alle VMs; sonst Liste von Domain-Namen. Gilt für XML-Export **und** Image-Dumps — deshalb liegt die Beschränkung auf die laufenden VMs in der Image-Unit, die Config-Unit exportiert alle.
 - `DUMP_DIR` auf eine eigene LV legen (`data_vg-backup_lv` → `/srv/vzdump`) — **nicht** in `vm_pool` (live VM-Disks), **nicht** auf die Backup-HDD: Die hängt per Passthrough exklusiv in der Backup-VM, der Host kann nicht direkt darauf schreiben. Auf den Backup-Host kommen Configs und Dumps per `vm-push.sh` (rsync/SSH), nicht per NFS; das Ziel `/mnt/hdd/vm-incoming` ist ein normales Verzeichnis auf der Backup-HDD — bewusst: zweites physisches Medium neben der Scratch-NVMe.
 - Block-Geräte (LVs, durchgereichte Disks wie Storj-Platten) werden beim Image-Dump immer übersprungen — gestoppt wie live. File-basierte Root-Disks (qcow2) werden gedumpt.
 - **Fehler sind Fehler, keine Skips:** Scheitern `backup-begin`, der NBD-Port, `qemu-img convert` oder `domjobabort`, sammelt das Skript die Fehler (`note_failure`), die übrigen Domains laufen weiter, und es endet mit **exit 1** — die Unit bleibt rot, `vm_dump_last_success` wird nicht geschrieben, `VmDumpTooOld` feuert. Die virsh-Fehlermeldung steht eingerückt im Journal unter `backup-begin fehlgeschlagen`. Bewusst **kein** Fehler: „keine dumpbaren Datei-Disks“ (z. B. `storj`, nur Passthrough) und laufende VMs bei `LIVE_BACKUP=no`. (Früher wurde nur „ueberspringe“ geloggt und exit 0 zurückgegeben — Realfall 01/2027: alle Live-Dumps scheiterten still, Unit und Metrik waren grün.)
@@ -942,7 +971,8 @@ Jede Stufe der Kette schreibt nach einem **erfolgreichen** Lauf via `ExecStartPo
 
 | Unit | Metrik | Alert |
 |---|---|---|
-| `homelab-vm-dump.service` (KVM-Host) | `vm_dump_last_success_timestamp_seconds` | `VmDumpTooOld` (> 25 h), `VmDumpNeverRan` |
+| `homelab-vm-dump.service` (KVM-Host, täglich) | `vm_dump_last_success_timestamp_seconds` | `VmDumpTooOld` (> 25 h), `VmDumpNeverRan` |
+| `homelab-vm-dump-images.service` (KVM-Host, monatlich) | `vm_images_last_success_timestamp_seconds` | `VmImagesTooOld` (> 35 Tage), `VmImagesNeverRan` |
 | `homelab-vm-push.service` (KVM-Host) | `vm_push_last_success_timestamp_seconds` | `VmPushTooOld` (> 25 h), `VmPushNeverRan`, zusätzlich `vm-push-stale` im Backup-Lauf |
 | `homelab-ansible-export.service` | `ansible_export_last_success_timestamp_seconds` | `AnsibleExportTooOld` (> 25 h), `AnsibleExportNeverRan` |
 | `homelab-backup.service` | `backup_last_success_timestamp_seconds` (Erfolg), `backup_last_start_timestamp_seconds` (Start, per `ExecStartPre`) | `BackupTooOld` (> 24 h), `BackupNeverRan`, `BackupRunningTooLong` (> 7 h ohne Erfolg) |
@@ -951,6 +981,8 @@ Jede Stufe der Kette schreibt nach einem **erfolgreichen** Lauf via `ExecStartPo
 | `homelab-backup-restore-check.service` | `restore_check_last_success_timestamp_seconds` | `RestoreCheckTooOld` (> 40 Tage), `RestoreCheckNeverRan` |
 | `homelab-vps-backup.service` | `vps_backup_last_success_timestamp_seconds` | `VpsBackupTooOld` (> 25 h), `VpsBackupNeverRan` |
 | Cron: `monitoring/staging-metrics.sh` (Docker-Host) | `backup_staging_bytes{path}`, `backup_staging_total_bytes` | `BackupStagingOutgrowsDisk`, `BackupStagingMetricsMissing` |
+
+`vm_dump_…` und `vm_images_…` sind ebenfalls getrennt, weil die **Rhythmen** unterschiedlich sind: der Config-Export läuft täglich (Schwelle 25 h), das Image-Vollbackup nur am 1. des Monats um 18:00 (Schwelle 35 Tage = Monat + 5 Tage Puffer). Eine gemeinsame Metrik würde entweder jeden Monat einen Fehlalarm produzieren oder einen ausgefallenen Monats-Dump ein Jahr lang unsichtbar lassen. Beide Units schreiben deshalb in **eigene** `.prom`-Dateien (`homelab-vm-dump.prom`, `homelab-vm-dump-images.prom`).
 
 `backup_check_…` und `backup_maintenance_…` sind bewusst getrennt: Früher liefen `check.sh` und `prune.sh` als zwei `ExecStart=` in einer oneshot-Unit — schlug der Prune fehl (z. B. GDrive-Token), wurde der Integritätscheck **nie ausgeführt**, und die gemeinsame Metrik zeigte nur „Maintenance zu alt". Jetzt hat jede Stufe eigene Unit, eigene Metrik und eigenen Alert; die Läufe sind per `flock` serialisiert (Abschnitt „Automatisierung").
 
@@ -962,7 +994,8 @@ Die Backup-Metrik wird erst nach einem erfolgreichen Lauf **aller aktivierten Zi
 |---|---|---|
 | `BackupTooOld` / `BackupNeverRan` | `systemctl status homelab-backup.service`, `journalctl -u homelab-backup.service -n 200`, `docker compose logs` | rclone-Token abgelaufen (`init.sh` erneut laufen lassen), S3-Key ungültig, Volume voll, `TimeoutStartSec=7h` hat einen Hänger beendet, `aio-lockfile` steht noch → AIO-Backup-Zeit prüfen, `aio-borg-stale` → **AIO-Backup läuft nicht mehr** (Port 8080 > Backup & update), `aio-borg-empty`/`<tag>-empty` → Mount prüfen, `vm-dump-laeuft` → vm-dump-Timer (00:30) oder `VM_DUMP_QUIET_MINUTES` prüfen, Immich-Database-dump-Settings prüfen (`immich-db-dump`), Paperless-Export-Cron prüfen (`paperless-export`) |
 | `BackupRunningTooLong` | `journalctl -u homelab-backup.service -f`, `docker ps -a --filter name=homelab-backup-run`, `systemctl status homelab-backup-check.service homelab-backup-maintenance.service` | Lauf hängt oder ist ohne Erfolg geblieben: flock von einem langen Sonntags-Check/Prune belegt, GDrive-Tagesquota ausgeschöpft, Bandbreite, `TimeoutStartSec=7h` hat die Unit beendet (dann `docker ps -a` auf Waisen-Container prüfen), oder ein geplanter mehrtägiger Erstlauf wurde entgegen der Doku per Unit statt manuell gefahren |
-| `VmDumpTooOld` / `VmDumpNeverRan` | `journalctl -u homelab-vm-dump.service -n 200` auf dem KVM-Host — die virsh-Fehlermeldung steht jetzt eingerückt unter `backup-begin fehlgeschlagen` | `libvirtd` nicht aktiv, `DUMP_DIR`-LV voll, `virsh backup-begin`/NBD-Fehler (Permission denied → Scratch-Eigentümer/AppArmor, siehe „VMs (KVM/libvirt)“), `DOMAINS`-Name umbenannt |
+| `VmDumpTooOld` / `VmDumpNeverRan` | `journalctl -u homelab-vm-dump.service -n 200` auf dem KVM-Host | Täglich nur Config-Export: `libvirtd` nicht aktiv, `CONF_DIR` nicht beschreibbar, `virsh dumpxml` schlägt fehl (Domain umbenannt/undefiniert), flock wird von einem langen Monats-Dump gehalten |
+| `VmImagesTooOld` / `VmImagesNeverRan` | `journalctl -u homelab-vm-dump-images.service -n 200` auf dem KVM-Host — die virsh-Fehlermeldung steht eingerückt unter `backup-begin fehlgeschlagen`; `systemctl list-timers homelab-vm-dump-images.timer` zeigt den nächsten Lauf | Läuft nur am 1. um 18:00: `DUMP_DIR`-LV voll (Größenregel, `PURGE_AFTER_PUSH`), `virsh backup-begin`/NBD-Fehler (Permission denied → Scratch-Eigentümer/AppArmor, siehe „VMs (KVM/libvirt)“), `DOMAINS`-Name umbenannt, Timer nach der Installation nie enabled (`VmImagesNeverRan` → einmal manuell starten) |
 | `VmPushTooOld` | `journalctl -u homelab-vm-push.service -n 200` auf dem KVM-Host, `ls -l /mnt/hdd/vm-incoming/vm-backups/libvirt-config` auf dem Backup-Host | `Permission denied (publickey)` (Key/Rechte/`from=`), `rrsync`-Pfad im Forced Command falsch, `PUSH_*_DEST` außerhalb des rrsync-Roots, Zielverzeichnis gehört nicht `vmpush`, flock wird vom vm-dump gehalten, `TimeoutStartSec=6h` hat einen Hänger beendet |
 | `AnsibleExportTooOld` / `AnsibleExportNeverRan` | `journalctl -u homelab-ansible-export.service -n 200`, `/var/log/ansible-export.log` | VM offline, SSH-Key fehlt, `known_hosts` veraltet (Host-Key geändert → neu einscannen, siehe `../ansible/README.md`) |
 | `BackupCheckTooOld` | `journalctl -u homelab-backup-check.service -n 200` | **Repo-Korruption** (`restic check` hat Fehler gefunden) oder der Check lief wegen eines Locks/Timeouts nicht durch → sofort manuell `check.sh` laufen lassen, bei Korruption `restic rebuild-index`/Restore aus der zweiten Kopie |

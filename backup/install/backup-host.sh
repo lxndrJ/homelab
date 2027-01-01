@@ -190,7 +190,15 @@ env_lines() { # var-namen... -> "Environment=VAR=WERT"-Zeilen
   for V in "$@"; do
     eval "VAL=\${$V:-}"
     if [ -n "$VAL" ]; then
-      OUT="${OUT}Environment=$V=$VAL
+      # Werte mit Whitespace MUESSEN als ganze Zuweisung gequotet werden:
+      # 'Environment=VAR=a b' weist systemd nur VAR=a zu und verwirft 'b' als
+      # ungueltige eigene Zuweisung ("Invalid environment assignment").
+      # Quoting nur bei Bedarf, damit Pfade/IPs byte-stabil bleiben.
+      case "$VAL" in
+        *[![:graph:]]*) LINE="Environment=\"$V=$VAL\"" ;;
+        *)              LINE="Environment=$V=$VAL" ;;
+      esac
+      OUT="${OUT}${LINE}
 "
     fi
   done
@@ -213,15 +221,17 @@ manage_dropin() { # unit inhalt
     # Variable in-place ersetzt, sonst unveraendert uebernommen. Pipelines
     # nur zur Ausgabe-Erzeugung (keine Variablen-Aenderung ausserhalb noetig).
     MERGED=$(grep '^Environment=' "$F" | while read -r L; do
-      V=${L#Environment=}; V=${V%%=*}
-      NL=$(printf '%s\n' "$2" | grep "^Environment=$V=" | head -n 1)
+      # Optionales Anfuehrungszeichen abziehen: env_lines quotet Werte mit
+      # Whitespace (Environment="VAR=a b"), der Name steht hinter dem Quote.
+      V=${L#Environment=}; V=${V#\"}; V=${V%%=*}
+      NL=$(printf '%s\n' "$2" | grep "^Environment=\"\{0,1\}$V=" | head -n 1)
       if [ -n "$NL" ]; then printf '%s\n' "$NL"; else printf '%s\n' "$L"; fi
     done)
     # Variablen, die es noch nicht gab, hinten anhaengen
     APPEND=$(printf '%s\n' "$2" | while read -r L; do
       [ -n "$L" ] || continue
-      V=${L#Environment=}; V=${V%%=*}
-      grep -q "^Environment=$V=" "$F" || printf '%s\n' "$L"
+      V=${L#Environment=}; V=${V#\"}; V=${V%%=*}
+      grep -q "^Environment=\"\{0,1\}$V=" "$F" || printf '%s\n' "$L"
     done)
   else
     MERGED=$2

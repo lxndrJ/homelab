@@ -74,8 +74,8 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "VM-Dump/Config-Export älter als 25 h"
-          description: "homelab-vm-dump.timer ist nicht erfolgreich gelaufen (libvirtd down, DUMP_DIR voll, backup-begin/NBD-Fehler?). VM-XMLs, LVM-Metadaten und Image-Dumps fehlen im heutigen Backup."
+          summary: "VM-Config-Export älter als 25 h"
+          description: "homelab-vm-dump.timer (täglich 00:30, nur Config-Export) ist nicht erfolgreich gelaufen (libvirtd down, CONF_DIR nicht beschreibbar?). VM-XMLs, NVRAM, Pool- und LVM-Metadaten fehlen im heutigen Backup. Die qcow2-Image-Dumps laufen monatlich - dafür gilt VmImagesTooOld."
 
       - alert: VmDumpNeverRan
         expr: absent(vm_dump_last_success_timestamp_seconds)
@@ -83,8 +83,30 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "Keine VM-Dump-Metrik vorhanden"
+          summary: "Keine VM-Config-Export-Metrik vorhanden"
           description: "homelab-vm-dump.service hat noch nie eine Metrik geschrieben - Timer auf dem KVM-Host aktiv? node_exporter textfile-Dir korrekt?"
+
+      # Image-Dumps (Vollbackup) laufen MONATLICH (homelab-vm-dump-images.timer,
+      # 1. um 18:00) - eigene Metrik und eigene Schwellen, sonst würde entweder
+      # der tägliche Config-Export-Alert jeden Monat feuern oder ein
+      # ausgefallener Monats-Dump ein Jahr lang unsichtbar bleiben.
+      - alert: VmImagesTooOld
+        expr: time() - vm_images_last_success_timestamp_seconds > 3024000
+        for: 1h
+        labels:
+          severity: critical
+        annotations:
+          summary: "VM-Image-Dumps älter als 35 Tage"
+          description: "homelab-vm-dump-images.timer (monatlich, 1. um 18:00) ist nicht erfolgreich gelaufen - das Vollbackup der VM-Images fehlt. 35 Tage = Monatsrhythmus + 5 Tage Puffer. Prüfung: journalctl -u homelab-vm-dump-images.service -n 200 auf dem KVM-Host (backup-begin/NBD-Fehler, DUMP_DIR voll, DOMAINS-Name umbenannt)."
+
+      - alert: VmImagesNeverRan
+        expr: absent(vm_images_last_success_timestamp_seconds)
+        for: 2d
+        labels:
+          severity: critical
+        annotations:
+          summary: "Keine VM-Image-Dump-Metrik vorhanden"
+          description: "homelab-vm-dump-images.service hat noch nie eine Metrik geschrieben. Der Job läuft nur am 1. des Monats um 18:00: nach der Installation einmal manuell starten (sudo systemctl start homelab-vm-dump-images.service), sonst feuert dieser Alert bis zum ersten Monatslauf. Bleibt er danach, ist Unit/Timer nicht enabled oder das textfile-Dir falsch."
 
       - alert: VmPushTooOld
         expr: time() - vm_push_last_success_timestamp_seconds > 90000

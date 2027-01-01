@@ -1,7 +1,9 @@
 #!/bin/sh
 # Installiert die Backup-Stack-Units des KVM-Hosts (thebigbang):
-# homelab-vm-dump + homelab-vm-push (Service/Timer), Quell-Verzeichnisse und
-# den qcow2-Metriken-Cron. Idempotent - mehrfaches Laufen ist unkritisch.
+# homelab-vm-dump (taeglicher Config-Export) + homelab-vm-dump-images
+# (monatliches Image-Vollbackup) + homelab-vm-push (Service/Timer je Einheit),
+# Quell-Verzeichnisse und den qcow2-Metriken-Cron. Idempotent - mehrfaches
+# Laufen ist unkritisch.
 # Fasst KEINE Secrets/Keys an: Push-Key + known_hosts manuell nach
 # backup/ssh/README.md (das Skript warnt nur, wenn sie fehlen).
 #
@@ -12,10 +14,13 @@
 #
 # Env-Overrides (landen als systemd-Drop-in 10-install.conf, nicht in den
 # kopierten Units - die bleiben repo-identisch bis auf den Repo-Pfad):
-#   vm-dump: CONF_DIR DUMP_DIR DOMAINS DUMP_IMAGES LIVE_BACKUP FREEZE
-#            PROM_TEXTFILE_DIR
+#   vm-dump (nur Config-Export): CONF_DIR DUMP_DIR PROM_TEXTFILE_DIR
+#   vm-dump-images (Vollbackup): CONF_DIR DUMP_DIR DOMAINS DUMP_IMAGES
+#            LIVE_BACKUP FREEZE PROM_TEXTFILE_DIR
 #   vm-push: CONF_DIR DUMP_DIR PUSH_TARGET PUSH_CONF_DEST PUSH_DUMP_DEST
 #            PUSH_DUMPS PURGE_AFTER_PUSH SSH_KEY KNOWN_HOSTS PROM_TEXTFILE_DIR
+# DOMAINS wirkt bewusst NUR auf die Image-Dumps: der taegliche XML-Export
+# kostet pro VM KBytes und soll alle Domains (auch gestoppte) abdecken.
 # Env-Overrides werden in den Drop-in GEMERGT: erneute Laeufe (z. B. nur
 # mit -e) behalten fruehere Overrides; ohne Env bleibt er unangetastet.
 # Ohne -e werden die Timer NICHT enabled: der erste Lauf ist manuell
@@ -125,7 +130,12 @@ install_unit() { # quelle ziel
     chmod 644 "$2"
   fi
 }
-for U in homelab-vm-dump homelab-vm-push; do
+for U in homelab-vm-dump homelab-vm-dump-images homelab-vm-push; do
+  # Explizite Pruefung statt cp-Fehler: homelab-vm-dump-images.* ist neu
+  # (01/2027) - ein altes Repo-Checkout auf dem Host soll eine klare Meldung
+  # geben und nicht mitten in der Installation abbrechen.
+  [ -f "$REPO_ROOT/backup/systemd/$U.service" ] && [ -f "$REPO_ROOT/backup/systemd/$U.timer" ] ||
+    die "backup/systemd/$U.service/.timer fehlt im Repo unter $REPO_ROOT - Repo aktualisieren (git pull)"
   install_unit "$REPO_ROOT/backup/systemd/$U.service" "$SYSTEMD_DIR/$U.service"
   install_unit "$REPO_ROOT/backup/systemd/$U.timer" "$SYSTEMD_DIR/$U.timer"
 done
@@ -136,7 +146,16 @@ env_lines() { # var-namen... -> "Environment=VAR=WERT"-Zeilen
   for V in "$@"; do
     eval "VAL=\${$V:-}"
     if [ -n "$VAL" ]; then
-      OUT="${OUT}Environment=$V=$VAL
+      # Werte mit Whitespace MUESSEN als ganze Zuweisung gequotet werden:
+      # 'Environment=DOMAINS=a b' weist systemd nur DOMAINS=a zu und verwirft
+      # 'b' als ungueltige eigene Zuweisung - dieselbe Falle, vor der die
+      # Units mit Environment="DOMAINS=..." warnen. Quoting nur bei Bedarf,
+      # damit einfache Werte (Pfade, IPs) byte-stabil bleiben.
+      case "$VAL" in
+        *[![:graph:]]*) LINE="Environment=\"$V=$VAL\"" ;;
+        *)              LINE="Environment=$V=$VAL" ;;
+      esac
+      OUT="${OUT}${LINE}
 "
     fi
   done
@@ -159,15 +178,18 @@ manage_dropin() { # unit inhalt
     # Variable in-place ersetzt, sonst unveraendert uebernommen. Pipelines
     # nur zur Ausgabe-Erzeugung (keine Variablen-Aenderung ausserhalb noetig).
     MERGED=$(grep '^Environment=' "$F" | while read -r L; do
-      V=${L#Environment=}; V=${V%%=*}
-      NL=$(printf '%s\n' "$2" | grep "^Environment=$V=" | head -n 1)
+      # Optionales Anfuehrungszeichen abziehen: env_lines quotet Werte mit
+      # Whitespace (Environment="DOMAINS=a b"), der Variablenname steht aber
+      # hinter dem Quote - sonst wuerde beim Merge '"DOMAINS' verglichen.
+      V=${L#Environment=}; V=${V#\"}; V=${V%%=*}
+      NL=$(printf '%s\n' "$2" | grep "^Environment=\"\{0,1\}$V=" | head -n 1)
       if [ -n "$NL" ]; then printf '%s\n' "$NL"; else printf '%s\n' "$L"; fi
     done)
     # Variablen, die es noch nicht gab, hinten anhaengen
     APPEND=$(printf '%s\n' "$2" | while read -r L; do
       [ -n "$L" ] || continue
-      V=${L#Environment=}; V=${V%%=*}
-      grep -q "^Environment=$V=" "$F" || printf '%s\n' "$L"
+      V=${L#Environment=}; V=${V#\"}; V=${V%%=*}
+      grep -q "^Environment=\"\{0,1\}$V=" "$F" || printf '%s\n' "$L"
     done)
   else
     MERGED=$2
@@ -185,10 +207,15 @@ $APPEND"
   run mkdir -p "$D"
   put_file "$F" "$CONTENT"
 }
-DUMP_VARS="CONF_DIR DUMP_DIR DOMAINS DUMP_IMAGES LIVE_BACKUP FREEZE PROM_TEXTFILE_DIR"
+# CONF_VARS bewusst OHNE DOMAINS: der taegliche Config-Export soll alle
+# Domains (auch gestoppte) abdecken; ein DOMAINS-Override gehoert zu den
+# Image-Dumps und wuerde hier nur die XML-Abdeckung verkleinern.
+CONF_VARS="CONF_DIR DUMP_DIR PROM_TEXTFILE_DIR"
+IMAGE_VARS="CONF_DIR DUMP_DIR DOMAINS DUMP_IMAGES LIVE_BACKUP FREEZE PROM_TEXTFILE_DIR"
 PUSH_VARS="CONF_DIR DUMP_DIR PUSH_TARGET PUSH_CONF_DEST PUSH_DUMP_DEST PUSH_DUMPS PURGE_AFTER_PUSH SSH_KEY KNOWN_HOSTS PROM_TEXTFILE_DIR"
 # env_lines $VARS absichtlich unquoted: Word-Splitting der Namensliste
-manage_dropin homelab-vm-dump.service "$(env_lines $DUMP_VARS)"
+manage_dropin homelab-vm-dump.service "$(env_lines $CONF_VARS)"
+manage_dropin homelab-vm-dump-images.service "$(env_lines $IMAGE_VARS)"
 manage_dropin homelab-vm-push.service "$(env_lines $PUSH_VARS)"
 
 # --- Cron: qcow2/Overlay-Metriken (alle 15 min) ------------------------------
@@ -209,18 +236,26 @@ if [ ! -f "${SSH_KEY:-/root/.ssh/id_ed25519_vmpush}" ]; then
 fi
 
 # --- Timer ------------------------------------------------------------------
+TIMERS="homelab-vm-dump.timer homelab-vm-dump-images.timer homelab-vm-push.timer"
 if [ "$ENABLE" = 1 ]; then
-  run systemctl enable --now homelab-vm-dump.timer homelab-vm-push.timer
+  # TIMERS absichtlich unquoted: Word-Splitting der Liste (ein Argument je Timer)
+  run systemctl enable --now $TIMERS
 else
   log "Timer NICHT enabled (kein -e). Nach dem ersten manuellen Lauf:"
-  log "  sudo systemctl enable --now homelab-vm-dump.timer homelab-vm-push.timer"
+  log "  sudo systemctl enable --now $TIMERS"
 fi
 
-log "Fertig. Naechste Schritte (SETUP.md, Schritt 3):"
+log "Fertig. Rhythmus: Config-Export taeglich 00:30, Image-Vollbackup monatlich"
+log "(1. um 18:00) + Push taeglich 02:00 UND am 1. um 21:00."
+log "Naechste Schritte (SETUP.md, Schritt 3):"
 log "  1. Push-Key/known_hosts (backup/ssh/README.md), dann Verbindungstest:"
 log "     sudo ssh -i /root/.ssh/id_ed25519_vmpush vmpush@<backup-host> true"
 log "     (erwartet: rrsync-Abweisung - 'true' ist kein rsync-Kommando)"
-log "  2. Erster Dump manuell:  sudo systemctl start homelab-vm-dump.service"
-log "     danach: du -sh $DUMP_DIR   (= S; Faustregel 2S muss auf die LV passen)"
-log "  3. Erster Push manuell:  sudo systemctl start homelab-vm-push.service"
-log "  4. Kontrolle auf dem Backup-Host, dann Timer enablen (-e erneut laufen lassen)"
+log "  2. Config-Export manuell:  sudo systemctl start homelab-vm-dump.service"
+log "  3. ERSTES Image-Vollbackup manuell (dauert, Budget 4h):"
+log "       sudo systemctl start homelab-vm-dump-images.service"
+log "     danach: du -sh $DUMP_DIR   (= S; Faustregel 2S muss auf die LV passen,"
+log "             sonst PURGE_AFTER_PUSH=yes - README 'Groessenregel')"
+log "     Ohne diesen Lauf bleibt vm_images_last_success leer und VmImagesNeverRan feuert."
+log "  4. Erster Push manuell:  sudo systemctl start homelab-vm-push.service"
+log "  5. Kontrolle auf dem Backup-Host, dann Timer enablen (-e erneut laufen lassen)"

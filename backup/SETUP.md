@@ -47,10 +47,12 @@ sudo sh backup/install/kvm-host.sh -n
 sudo PUSH_TARGET=vmpush@10.99.20.78 sh backup/install/kvm-host.sh
 ```
 
-Das Skript installiert `homelab-vm-dump`/`homelab-vm-push` (Service+Timer,
-**nicht** enabled), legt `/srv/vm-backups/libvirt-config` + `/srv/vzdump` an
-(warnt, wenn `DUMP_DIR` auf dem Root-FS liegt — es gehört auf die dedizierte
-LV, README „LVM-Layout") und den qcow2-Metriken-Cron.
+Das Skript installiert `homelab-vm-dump` (täglicher Config-Export),
+`homelab-vm-dump-images` (monatliches Image-Vollbackup, 1. um 18:00) und
+`homelab-vm-push` (Service+Timer je Einheit, **nicht** enabled), legt
+`/srv/vm-backups/libvirt-config` + `/srv/vzdump` an (warnt, wenn `DUMP_DIR`
+auf dem Root-FS liegt — es gehört auf die dedizierte LV, README „LVM-Layout")
+und den qcow2-Metriken-Cron.
 
 ## Schritt 2 — `nextcloud`: `.env`, Verzeichnisse, Push-User, Units
 
@@ -86,25 +88,35 @@ ssh-keyscan -H 10.99.20.78 | sudo tee -a /root/.ssh/known_hosts
 # - sie beweist Key+Forced Command. 'Permission denied (publickey)' waere ein Fehler:
 sudo ssh -i /root/.ssh/id_ed25519_vmpush vmpush@10.99.20.78 true
 
-# Erster Dump MANUELL (dauert: 4 laufende VMs, LIVE_BACKUP+FREEZE; Budget 4h):
+# 1) Config-Export MANUELL (dauert Sekunden; taeglicher Job):
 sudo systemctl start homelab-vm-dump.service
-journalctl -u homelab-vm-dump.service -f
+journalctl -u homelab-vm-dump.service -n 20 --no-pager
+
+# 2) Erstes Image-Vollbackup MANUELL (dauert: 4 laufende VMs, LIVE_BACKUP+FREEZE;
+#    Budget 4h). Ohne diesen Lauf bleibt vm_images_last_success leer und
+#    VmImagesNeverRan feuert - der Timer laeuft sonst erst am 1. des Monats:
+sudo systemctl start homelab-vm-dump-images.service
+journalctl -u homelab-vm-dump-images.service -f
 du -sh /srv/vzdump && ls -lh /srv/vzdump
 #   -> S notieren! Gemessen 01/2027: S=281G -> Spiegel (2S=562G) passt NICHT
 #      in 466G: PURGE_AFTER_PUSH=yes setzen (sudo PURGE_AFTER_PUSH=yes sh
 #      backup/install/kvm-host.sh) oder lvextend -r -L +250G (README "Groessenregel").
 #      Keine *.partial/scratch-* Reste; 4 Dumps + libvirt-config-Export.
 
-# Erster Push (flock serialisiert, falls der Dump noch laeuft):
+# 3) Erster Push (flock serialisiert, falls der Dump noch laeuft):
 sudo systemctl start homelab-vm-push.service
 journalctl -u homelab-vm-push.service -n 30 --no-pager   # "push ok: ..."
 
 # Kontrolle auf nextcloud:
 ls -lh /mnt/hdd/vm-incoming/vzdump/ /mnt/hdd/vm-incoming/vm-backups/libvirt-config/
 
-# Alles gruen -> Timer scharf (Dump 00:30, Push 02:00):
-sudo systemctl enable --now homelab-vm-dump.timer homelab-vm-push.timer
+# Alles gruen -> Timer scharf (Config-Export 00:30 taeglich, Image-Vollbackup
+# 1. um 18:00, Push 02:00 taeglich + 1. um 21:00):
+sudo systemctl enable --now homelab-vm-dump.timer homelab-vm-dump-images.timer homelab-vm-push.timer
 systemctl list-timers 'homelab-*'
+# Hinweis: list-timers zeigt pro Timer nur den NAECHSTEN Treffer - der Push-Timer
+# hat zwei OnCalendar=-Zeilen (02:00 taeglich, 21:00 am 1.). Beide pruefen:
+systemctl cat homelab-vm-push.timer | grep OnCalendar
 ```
 
 Fehlerbilder (nologin, publickey, Fremd-rsync, …): README „VM-Daten auf den
@@ -166,6 +178,7 @@ Objekte ohne Object Lock im Bucket):
 
 ```bash
 sudo systemctl start homelab-vm-dump.service     # oneshot: laeuft SOFORT einmal
+                                                 # (Image-Vollbackup: homelab-vm-dump-images.service, Timer nur am 1.)
 sudo systemctl enable --now homelab-backup.timer # Timer: ab jetzt nach Zeitplan
 systemctl list-timers 'homelab-*'                # wann laeuft was als naechstes
 systemctl status homelab-backup.service          # letzter Lauf, Exit-Code

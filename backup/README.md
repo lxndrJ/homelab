@@ -5,15 +5,16 @@ Sichert **alle Quellen** — **Immich** (Daten + DB-Dump), **Paperless, n8n, Tra
 ## Architektur
 
 ```
-Quellen (HDD + nextcloud-VM/Host)
+Quellen (App-/Backup-Host nextcloud: /mnt/hdd, /mnt/ssd, /opt; KVM-Host per NFS)
   ├─ Immich (inkl. eingebauter DB-Dumps in UPLOAD_LOCATION/backups)
   │    ├─ restic ─▶ rclone ─▶ Google Drive (Retention per prune.sh)
   │    └─ rclone crypt (Direktkopie, kein Staging) ─▶ Hetzner S3 (Object Lock)
-  ├─ Paperless-Export, Paperless, n8n, Traefik, VM-Config, VM-Dumps
+  ├─ Paperless-Export, Paperless, n8n, Traefik, OpenWebUI, SearXNG,
+  │  VM-Config, VM-Dumps
   │    ├─ restic ─▶ rclone ─▶ Google Drive
   │    └─ restic (lokales Repo) ─▶ rclone copy ─▶ Hetzner S3 (Object Lock)
-  └─ Nextcloud AIO Borg-Repo (HDD) ─▶ rclone copy ─▶ Hetzner S3 (Object Lock)
-                                      ─▶ rclone copy ─▶ Google Drive
+  └─ Nextcloud AIO Borg-Repo (/mnt/hdd/borg) ─▶ rclone copy ─▶ Hetzner S3 (Object Lock)
+                                             ─▶ rclone copy ─▶ Google Drive
 ```
 
 - **Dual-Target:** Alle Quellen gehen auf alle aktivierten Ziele. `BACKUP_TARGET_GDRIVE=no` bzw. `BACKUP_TARGET_S3=no` in der `.env` nimmt ein Ziel komplett aus der Kette (still, ohne Fehler), z. B. wenn das GDrive-Kontingent endet. Die Hiscox-Anforderung "unveränderbar online" erfüllt das S3-Ziel.
@@ -33,9 +34,11 @@ flowchart LR
         N8N["n8n<br/>/opt/n8n &rarr; /data/n8n"]
         BAU["Baukasten-Queue<br/>/data/baukasten/queue &rarr; /data/baukasten-queue"]
         TRF["Traefik<br/>/opt/traefik &rarr; /data/traefik"]
+        OWE["OpenWebUI<br/>/opt/open-webui/data &rarr; /data/open-webui"]
+        SXG["SearXNG<br/>/opt/searxng/core-config &rarr; /data/searxng"]
         VMC["VM-Configs (ansible + libvirt)<br/>/srv/vm-backups &rarr; /data/vm-config"]
         VMS["VM-Image-Dumps<br/>/srv/vzdump (NFS vom KVM-Host) &rarr; /data/vms"]
-        AIO["Nextcloud AIO Borg-Repo<br/>/mnt/aio-backup/nextcloud-aio-borg &rarr; /data/aio-borg"]
+        AIO["Nextcloud AIO Borg-Repo<br/>/mnt/hdd/borg &rarr; /data/aio-borg"]
         VPSS["VPS-Staging (Pull vom Strato-VPS)<br/>/srv/vps-staging &rarr; /data/vps-staging"]
     end
 
@@ -60,6 +63,8 @@ flowchart LR
     N8N --> RESTIC
     BAU --> RESTIC
     TRF --> RESTIC
+    OWE -->|"optional, DB mit Chats/Nutzern"| RESTIC
+    SXG -->|"optional, nur Konfiguration"| RESTIC
     VMC --> RESTIC
     VMS -->|"nur wenn der Dump fertig ist, sonst vm-dump-laeuft"| RESTIC
     RESTIC -->|"restic ueber das rclone-Backend"| GD1
@@ -152,7 +157,7 @@ sudo mkdir -p /var/lib/node_exporter/textfile
 | `N8N_DATA` | `/opt/n8n` | `n8n`: `n8n-data → /home/node/.n8n` und `tenants → /tenants` |
 | `TRAEFIK_CONFIG` | `/opt/traefik` | `traefik`: `dynamic/`, `letsencrypt/`, `traefik.yml`, `secrets/` |
 | `BAUKASTEN_QUEUE_DIR` | `/mnt/hdd/baukasten-queue` | kein solcher Stack vorhanden → bewusst leerer Ordner **auf der HDD** (Tag ist optional und wird übersprungen), damit Docker nichts auf der vollen Root-Partition anlegt |
-| `AIO_BORG_DIR` | **offen, prüfen** | `nextcloud-aio-mastercontainer` mountet nur `/var/lib/docker/volumes/nextcloud_aio_mastercontainer/_data` und `docker.sock` — **kein** Backup-Mount sichtbar |
+| `AIO_BORG_DIR` | `/mnt/hdd/borg` | Angabe aus dem AIO-Terminal (01/2027). **Layout vor dem ersten Lauf prüfen**: `ls -la /mnt/hdd/borg` muss `config`, `README`, `data/`, `index/` zeigen — `restore-check.sh` prüft die `config` byte-genau gegen beide Offsite-Kopien, und `host-inventory.sh` hat dafür einen Struktur-Check. Liegt das Repo eine Ebene tiefer, den vollen Pfad eintragen |
 | `VM_CONFIG_DIR` / `VM_BACKUP_DIR` | `/srv/vm-backups` / `/srv/vzdump` | NFS-Mounts von `thebigbang` |
 | `S3_STAGING_DIR` / `VPS_STAGING_DIR` / `RESTORE_DIR` | `/mnt/hdd/backup-repos/s3` / `/mnt/hdd/vps-staging` / `/mnt/hdd/restore` | große Platte; `/` hat nur 44G frei |
 | `RESTORE_TMP_DIR` | `/restore/tmp` | **Container**-Pfad auf dem rw gemounteten `RESTORE_DIR` |
@@ -160,15 +165,18 @@ sudo mkdir -p /var/lib/node_exporter/textfile
 **Vor dem ersten Backup-Lauf prüfen — sonst ist Nextcloud unter Umständen gar nicht gesichert:**
 
 ```bash
-# 1. Existiert das AIO-Borg-Repo ueberhaupt? AIO braucht einen Backup-Mount im
-#    Mastercontainer (ueblicherweise /mnt/backup oder /mnt/borgbackup). Laut
-#    Inventar hat der Mastercontainer KEINEN solchen Mount.
-docker exec nextcloud-aio-mastercontainer ls -la /mnt/backup /mnt/borgbackup 2>&1
+# 1. AIO-Borg-Repo: liegt es unter /mnt/hdd/borg und hat es Borg-Layout?
+ls -la /mnt/hdd/borg            # erwartet: README, config, data/, index/
 docker inspect -f '{{range .Mounts}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}' nextcloud-aio-mastercontainer
-sudo find /mnt/hdd /mnt/ssd -maxdepth 4 -type d -name '*borg*' 2>/dev/null
-#    Falls leer: AIO-Weboberfläche (Port 8080) > Backup & update > Backup-
-#    Verzeichnis einrichten (z. B. /mnt/hdd/aio-backup) UND den Mastercontainer
-#    mit dem zugehörigen Bind-Mount neu erzeugen. Danach AIO_BORG_DIR setzen.
+#    Fehlen config/ oder data/, liegt das Repo evtl. eine Ebene tiefer:
+sudo find /mnt/hdd -maxdepth 3 -type d -name data 2>/dev/null
+#    Dann AIO_BORG_DIR auf den vollen Pfad setzen. host-inventory.sh prueft das
+#    Layout ebenfalls (Struktur-Check "AIO-Borg-Repo hat borg-Layout"), und
+#    restore-check.sh vergleicht die statische Borg-config byte-genau gegen
+#    beide Offsite-Kopien. Ist der Mastercontainer ohne Backup-Mount unterwegs,
+#    schreibt AIO sein Repo in ein Container-Volume - dann in der AIO-UI
+#    (Port 8080 > Backup & update) einen Host-Pfad als Backup-Verzeichnis
+#    setzen und den Mastercontainer mit dem Bind-Mount neu erzeugen.
 
 # 2. Ist das Nextcloud-Datadir vom AIO-Backup ausgenommen? AIO sichert das
 #    Datadir (/mnt/ssd/ncdata) NORMALLERWEISE mit; eine Datei .noaiobackup im
@@ -183,20 +191,26 @@ ls -lt /mnt/hdd/immich-library/backups 2>&1 | head -5
 ls -lt /mnt/hdd/paperless/export 2>&1 | head -5
 ```
 
-### Noch nicht abgedeckt (bewusst entscheiden, nicht still akzeptieren)
+### Coverage: neu aufgenommen und bewusst draußen (Entscheidung 01/2027)
 
-Aus den Mounts ergeben sich Daten, die der Stack aktuell **nicht** sichert:
+**Neu als restic-Quellen** (eigene Tags, `optional` — ein fehlender Pfad kippt also keinen Lauf, die Quelle wird still übersprungen):
 
-| Was | Pfad | Einschätzung |
+| Quelle | `.env`-Variable | Mount | Tag |
+|---|---|---|---|
+| OpenWebUI-Daten inkl. DB (Chats, Nutzer, Prompts) | `OPENWEBUI_DATA=/opt/open-webui/data` | `/data/open-webui` | `open-webui` |
+| SearXNG-Konfiguration | `SEARXNG_CONFIG=/opt/searxng/core-config` | `/data/searxng` | `searxng` |
+
+**Über den Ansible-Config-Export** statt restic: `/home/nextcloud/cacerts` (eigene CA-Zertifikate, werden von mehreren AIO-Containern gemountet) — `config_dirs` in `ansible/host_vars/nextcloud.yml`.
+
+**Bewusst nicht aufgenommen** (mit Restrisiko, damit es eine Entscheidung bleibt und keine Lücke aus Versehen):
+
+| Was | Pfad | Begründung / Restrisiko |
 |---|---|---|
-| **Nextcloud External Storage** | `/mnt/hdd/ncexternal` (`nextcloud-aio-nextcloud → /mnt/hdd/ncexternal`) | Laut AIO-Doku werden per External-Storage-App eingebundene Ordner **nicht** mitgesichert. Eigene Quelle nötig, sonst sind diese Dateien nur auf der HDD |
-| **Nextcloud-Datadir** | `/mnt/ssd/ncdata` | **Nur** über das AIO-Borg-Repo gedeckt (Punkt 1 und 2 oben prüfen). Die README-Aussage „Nextcloud ausschließlich über das AIO-Borg-Repo" gilt nur, wenn dieses Repo existiert und kein `.noaiobackup` liegt |
-| **OpenWebUI** | `/opt/open-webui/data` | enthält die DB (Chats, Nutzer, Prompts) — aktuell kein Backup |
-| **SearXNG** | `/opt/searxng/core-config` | nur Konfiguration, kleines Volumen |
-| **Paperless-SFTP-Keys** | `/opt/paperless/sftp-ssh`, `/opt/paperless/sftp-keys` | Host-Keys und `authorized_keys` des Scan-Eingangs; regenerierbar, aber Scanner müssten neu vertrauen |
-| **Immich-Postgres-Bind** | `/opt/immich/postgres` | rohe DB-Daten — gedeckt, **falls** die Immich-Dumps laufen (Punkt 3); sonst DB-Verlust bei Datenverlust |
-| **Eigene CA-Zertifikate** | `/home/nextcloud/cacerts` | klein; am einfachsten über `config_dirs` in `ansible/host_vars/nextcloud.yml` |
-| Docker-Volumes AIO/Paperless | `/var/lib/docker/volumes/...` | AIO-Volumes stecken im AIO-Borg-Repo; `paperless_pgdata` ist über `document_exporter` gedeckt |
+| **Nextcloud External Storage** | `/mnt/hdd/ncexternal` | AIO sichert per External-Storage-App eingebundene Ordner **nie**. Entscheidung 01/2027: bleibt draußen. **Restrisiko: diese Dateien existieren nur auf der einen HDD** — kein Offsite. Nachrüstung ist klein: Quelle wie `open-webui` ergänzen (`.env`-Variable + Compose-Mount + `backup_source_all`) |
+| **Nextcloud-Datadir** | `/mnt/ssd/ncdata` | über das AIO-Borg-Repo gedeckt: AIO sichert das Datadir mit (Ausnahme: eine `.noaiobackup`-Datei darin — Prüfbefehl oben) |
+| Paperless-SFTP-Keys | `/opt/paperless/sftp-ssh`, `/opt/paperless/sftp-keys` | Host-Keys und `authorized_keys` des Scan-Eingangs; regenerierbar, Scanner müssten danach neu vertrauen |
+| Immich-Postgres-Bind | `/opt/immich/postgres` | rohe DB-Daten — über die Immich-Dumps in `immich-library/backups` gedeckt, **sofern** sie laufen (Prüfbefehl oben, sonst `immich-db-dump`). Kein zweites Backup der rohen DB |
+| Docker-Volumes AIO/Paperless | `/var/lib/docker/volumes/...` | AIO-Volumes stecken im Borg-Repo, `paperless_pgdata` im `document_exporter`-Export |
 
 ## Voraussetzungen
 

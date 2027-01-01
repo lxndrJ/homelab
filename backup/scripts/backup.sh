@@ -76,6 +76,11 @@ backup_source_all paperless /data/paperless critical
 backup_source_all n8n /data/n8n critical
 backup_source_all baukasten-queue /data/baukasten-queue optional
 backup_source_all traefik /data/traefik critical
+# OpenWebUI (DB mit Chats/Nutzern/Prompts unter /opt/open-webui/data) und
+# SearXNG-Konfiguration. Beide optional: wenn ein Stack umzieht oder entfaellt,
+# wird die Quelle still uebersprungen statt jeden Lauf kippen zu lassen.
+backup_source_all open-webui /data/open-webui optional
+backup_source_all searxng /data/searxng optional
 backup_source_all vm-config /data/vm-config optional
 
 # --- VM-Image-Dumps: nur sichern, wenn der Export-Job fertig ist --------------

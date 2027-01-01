@@ -64,6 +64,8 @@ services:
       - ${PAPERLESS_DATA:-/opt/paperless}:/data/paperless:ro
       - ${PAPERLESS_EXPORT_DIR:-/opt/paperless-export}:/data/paperless-export:ro
       - ${N8N_DATA:-/opt/n8n}:/data/n8n:ro
+      - ${OPENWEBUI_DATA:-/opt/open-webui/data}:/data/open-webui:ro
+      - ${SEARXNG_CONFIG:-/opt/searxng/core-config}:/data/searxng:ro
       - ${BAUKASTEN_QUEUE_DIR:-/data/baukasten/queue}:/data/baukasten-queue:ro
       - ${TRAEFIK_CONFIG:-/opt/traefik}:/data/traefik:ro
       - ${AIO_BORG_DIR:-/mnt/aio-backup/nextcloud-aio-borg}:/data/aio-borg:ro

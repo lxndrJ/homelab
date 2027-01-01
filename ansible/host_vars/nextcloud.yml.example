@@ -30,9 +30,14 @@ compose_dirs:
 # Zusaetzliche Config-Pfade. site.yml sammelt bereits /etc/fstab (dort stehen
 # die NFS-Mounts vom KVM-Host), /etc/hosts, network/netplan,
 # /etc/systemd/system (die Backup-Units), /etc/cron.d (paperless-export,
-# staging-metrics) und die Paketliste ein - deshalb bleibt das hier leer:
-config_dirs: []
+# staging-metrics) und die Paketliste ein.
+config_dirs:
+  # Eigene CA-Zertifikate - werden von mehreren AIO-Containern nach
+  # /usr/local/share/ca-certificates gemountet und sind sonst nirgends gesichert.
+  - /home/nextcloud/cacerts
 # /etc/exports gehoert NICHT hierher: der Backup-Host ist NFS-Client, die
 # Exporte liegen auf dem KVM-Host (host_vars/kvm-host.yml.example).
 # backup/config/rclone.conf und config/restic-password werden bewusst NICHT
 # exportiert (Secrets) - sie gehoeren in den Passwort-Manager, getrennt vom Repo.
+# OpenWebUI- und SearXNG-Daten laufen als restic-Quellen (Tags open-webui und
+# searxng in backup.sh), nicht ueber den Ansible-Export.

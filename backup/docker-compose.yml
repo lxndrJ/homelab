@@ -45,6 +45,9 @@ services:
       RESTIC_CHECK_SUBSET: "${RESTIC_CHECK_SUBSET:-1%}"
       TZ: "${TZ:-Europe/Berlin}"
       PAPERLESS_EXPORT_DIR: "${PAPERLESS_EXPORT_DIR:-}"
+      # Opt-in-Pruefung, ob die NFS-Mounts vom KVM-Host wirklich haengen
+      # (Marker-Datei auf dem Server). Leer = Pruefung aus.
+      NFS_MARKER: "${NFS_MARKER:-}"
       VPS_STRATO_SSH: "${VPS_STRATO_SSH:-}"
       VPS_STRATO_STACK_DIR: "${VPS_STRATO_STACK_DIR:-/opt/zuendgeist}"
       VPS_STRATO_SYNC_PATHS: "${VPS_STRATO_SYNC_PATHS:-offenba/backup ghost-content compose.yml .env}"

@@ -93,7 +93,7 @@ Zwei Hosts, inventarisiert mit `monitoring/host-inventory.sh`:
 - **`IMAGES_DIR`** = `/var/lib/libvirt/images` (nicht `/srv/images`, das existiert nicht). Das Overlay-/Golden-Image-Modell wird derzeit nicht genutzt, die VMs haben Voll-Disks in der vm_pool-LV.
 - **Alerts** sind auf die echten Mountpoints gestellt: `HostPoolFillingUp`/`HostPoolCritical` beobachten `/var/lib/libvirt/images` **und** `/srv/vzdump`, `BackupStagingOutgrowsDisk` vergleicht mit `mountpoint="/mnt/hdd"`.
 - **Der Backup-Host sichert sich selbst** über die Ansible-Gruppe `[backup_host]` mit `ansible_connection=local` (`../ansible/README.md`) — sonst wären fstab, Crons, Units und die Compose-Projekte ausgerechnet dort nicht im Backup.
-- **Noch zu installieren:** auf `nextcloud` `prometheus-node-exporter` (Ubuntu-Paket; textfile-Dir `/var/lib/prometheus/node-exporter` = Default dieses Stacks), `ansible`, `nfs-common` und `mc` **oder** AWS CLI (einmalig fürs Bucket-Setup); auf `thebigbang` `prometheus-node-exporter` und `nfs-kernel-server`. `rclone`/`restic` kommen aus dem Container-Image und gehören **nicht** auf die Hosts.
+- **Noch zu installieren:** auf `nextcloud` `prometheus-node-exporter` (Ubuntu-Paket; textfile-Dir `/var/lib/prometheus/node-exporter` = Default dieses Stacks), `ansible` und `nfs-common`; auf `thebigbang` `prometheus-node-exporter` und `nfs-kernel-server`. `rclone`/`restic` kommen aus dem Container-Image und gehören **nicht** auf die Hosts; `mc` für das einmalige Bucket-Setup läuft ebenfalls per Docker (`docker pull minio/mc`) — weder `mc` noch AWS CLI müssen installiert werden.
 - Unabhängig aufgefallen: auf `thebigbang` sind `logrotate.service` und `systemd-networkd-wait-online.service` failed, auf `nextcloud` `openipmi.service` — kein Backup-Bezug, aber ansehen.
 
 ### Einrichtung auf `thebigbang` (KVM-Host)
@@ -122,13 +122,15 @@ echo '/dev/data_vg/backup_lv /srv/vzdump ext4 defaults,nofail 0 2' | sudo tee -a
 sudo mount -a
 df -h /srv/vzdump /srv/vm-backups     # vzdump = 500G-LV, vm-backups = / (246G)
 
-# 2. NFS-Exporte fuer den Backup-Host (IP von nextcloud einsetzen).
-#    /srv/vm-backups rw: dorthin schreibt auch der Ansible-Export der Backup-VM
-#    (delegate_to: localhost) - also ein echter Schreibzugriff ueber NFS.
-#    /srv/vzdump ro: die Backup-VM liest die Image-Dumps nur.
+# 2. NFS-Exporte fuer den Backup-Host - Details, no_root_squash-Begruendung,
+#    Verifikation und Fehlerbilder: Abschnitt "NFS einrichten" unten.
 sudo apt install -y nfs-kernel-server
-printf '/srv/vm-backups <IP-NEXTCLOUD>(rw,sync,no_subtree_check)\n/srv/vzdump <IP-NEXTCLOUD>(ro,sync,no_subtree_check)\n' | sudo tee -a /etc/exports
+#    <IP-NEXTCLOUD> ersetzen (ermitteln mit: virsh domifaddr nextcloud-ubuntu24.04)
+printf '/srv/vm-backups <IP-NEXTCLOUD>(rw,sync,no_subtree_check,no_root_squash)\n/srv/vzdump <IP-NEXTCLOUD>(ro,sync,no_subtree_check,no_root_squash)\n' | sudo tee -a /etc/exports
 sudo exportfs -ra && sudo exportfs -v
+sudo systemctl enable --now nfs-server
+# Marker-Dateien fuer die NFS-Praesenzpruefung des Backup-Laufs (NFS_MARKER):
+sudo touch /srv/vm-backups/.nfs-ok /srv/vzdump/.nfs-ok
 
 # 3. Repo + vm-dump-Units (DOMAINS stimmt bereits, Pfad ggf. per sed anpassen)
 sudo git clone https://github.com/lxndrJ/homelab /srv/homelab
@@ -143,6 +145,82 @@ sudo mkdir -p /var/lib/prometheus/node-exporter   # Paket-Default; bei upstream-
 # /etc/cron.d/qcow2-metrics:
 # */15 * * * * root /srv/homelab/backup/monitoring/qcow2-metrics.sh >> /var/log/qcow2-metrics.log 2>&1
 ```
+
+#### NFS einrichten (`thebigbang` → `nextcloud`)
+
+Warum NFS: `libvirt-vm-backup.sh` schreibt VM-Configs und Image-Dumps **auf dem KVM-Host**, der Backup-Stack läuft aber auf `nextcloud`. Die Backup-HDD kann der KVM-Host nicht nutzen (Passthrough), also holt sich `nextcloud` die beiden Verzeichnisse per NFS und bindet sie in den Container ein (`/data/vm-config`, `/data/vms`).
+
+**`no_root_squash` ist hier Pflicht, kein Schlendrian.** Drei Zugriffe laufen als root über NFS:
+
+1. `libvirt-vm-backup.sh` legt `CONF_DIR` (`/srv/vm-backups/libvirt-config`) mit **`chmod 700`** an (VM-XMLs, NVRAM, LVM-Metadaten können Interna enthalten).
+2. Der Ansible-Export auf `nextcloud` schreibt per `delegate_to: localhost` nach `/srv/vm-backups/ansible/<host>` — ebenfalls `mode: 0700`, ebenfalls als root.
+3. Der Backup-Container läuft als root (Compose hat kein `user:`) und muss beides **lesen** können.
+
+Mit dem Default `root_squash` wird root auf `nextcloud` zu `nobody` gemappt → Lesen der 0700-Verzeichnisse und der Ansible-Export schlagen mit `Permission denied` fehl. Die Absicherung kommt stattdessen aus der **IP-Beschränkung im Export** und der Firewall: die Exporte dürfen nie ohne Client-IP ins Netz, und `nfs-kernel-server` gehört nicht an ein öffentliches Interface.
+
+**1. IP von `nextcloud` ermitteln** (statisch eintragen, keine Hostnamen — DNS ist beim Boot oft noch nicht da):
+
+```bash
+virsh domifaddr nextcloud-ubuntu24.04      # auf thebigbang
+hostname -I                                # alternativ auf nextcloud
+```
+
+**2. Server (`thebigbang`):**
+
+```bash
+sudo apt install -y nfs-kernel-server
+sudo mkdir -p /srv/vm-backups/libvirt-config /srv/vzdump
+
+# /etc/exports erweitern (<IP-NEXTCLOUD> ersetzen). Mit heredoc, damit die
+# Zeilen nicht von der Shell verbogen werden:
+sudo tee -a /etc/exports >/dev/null <<'EOF'
+# Backup-Stack: VM-Configs (rw - der Ansible-Export von nextcloud schreibt
+# hierher) und Image-Dumps (ro - nextcloud liest nur). no_root_squash siehe
+# backup/README.md, Abschnitt "NFS einrichten".
+/srv/vm-backups <IP-NEXTCLOUD>(rw,sync,no_subtree_check,no_root_squash)
+/srv/vzdump <IP-NEXTCLOUD>(ro,sync,no_subtree_check,no_root_squash)
+EOF
+
+sudo exportfs -ra
+sudo exportfs -v                     # beide Zeilen mit no_root_squash sichtbar?
+sudo systemctl enable --now nfs-server
+showmount -e localhost               # lokale Kontrolle
+sudo touch /srv/vm-backups/.nfs-ok /srv/vzdump/.nfs-ok   # Marker, siehe Schritt 4
+
+# Firewall nur falls ufw aktiv ist - Zugriff ausschliesslich von nextcloud:
+sudo ufw status
+sudo ufw allow from <IP-NEXTCLOUD> to any port nfs
+```
+
+**3. Client (`nextcloud`)** — siehe „Einrichtung auf `nextcloud`", Schritt 1 (fstab mit `_netdev,soft,timeo=30,nofail`).
+
+**4. NFS-Marker (`NFS_MARKER` in `backup/.env`):** Ist der Mount weg (Reboot vor NFS, Server down, fstab-Fehler), sieht der Backup-Container ein **leeres lokales Verzeichnis** — und weil `vm-config` und `vms` optionale Tags sind, würde das still übersprungen: kein VM-Config-Backup, aber auch kein Fehler. Deshalb legt der KVM-Host eine Marker-Datei in beide Exporte (`.nfs-ok`, Befehl oben), und `backup.sh` prüft ihre Anwesenheit, wenn `NFS_MARKER=.nfs-ok` gesetzt ist. Fehlt sie → `note_failure vm-config-mount` bzw. `vms-mount`. Leer lassen, falls beide Verzeichnisse lokal liegen (dann ist die Prüfung unsinnig).
+
+**5. Verifikation:**
+
+```bash
+# auf nextcloud:
+mountpoint /srv/vm-backups /srv/vzdump
+df -h /srv/vm-backups /srv/vzdump      # Quelle muss thebigbang:/srv/... sein
+sudo touch /srv/vm-backups/.nfs-write-test && sudo rm /srv/vm-backups/.nfs-write-test   # rw ok?
+ls /srv/vzdump && sudo touch /srv/vzdump/x 2>&1 | head -1   # erwartet: Read-only file system
+ls -a /srv/vm-backups | grep nfs-ok    # Marker sichtbar?
+
+# auf thebigbang:
+sudo exportfs -v
+sudo journalctl -u nfs-server -n 20 --no-pager
+```
+
+**6. Fehlerbilder:**
+
+| Symptom | Ursache / Fix |
+|---|---|
+| `mount.nfs: access denied by server` | IP in `/etc/exports` stimmt nicht (DHCP?), oder `exportfs -ra` nicht gelaufen → `sudo exportfs -v` |
+| `Permission denied` beim Ansible-Export oder beim Lesen von `libvirt-config` | `no_root_squash` fehlt → root wird zu `nobody` gemappt |
+| Boot hängt bei „A start job is running for /srv/vzdump" | fstab-Eintrag ohne `nofail,_netdev` |
+| Backup läuft grün, aber `vm-config`/`vms` fehlen | NFS-Mount fehlt und die Marker-Prüfung ist aus → `NFS_MARKER=.nfs-ok` setzen (Schritt 4) |
+| `Stale file handle` | Export geändert ohne `exportfs -ra`, oder die LV wurde neu formatiert → auf `nextcloud` `sudo umount -f` + `sudo mount -a` |
+| Dumps sind lesbar, aber `qemu-img`-Fehler beim Restore | Mount ist `ro` (korrekt) — für einen Restore die Dumps erst lokal kopieren |
 
 ### Einrichtung auf `nextcloud` (App- und Backup-Host)
 
@@ -166,7 +244,9 @@ sudo mount -a && mountpoint /srv/vm-backups /srv/vzdump
 # 2. Staging/Restore auf der HDD (NICHT unter /srv = Root-Partition)
 sudo mkdir -p /mnt/hdd/backup-repos/s3 /mnt/hdd/vps-staging /mnt/hdd/restore/tmp
 
-# 3. node_exporter mit textfile collector, mc ODER aws cli fuer das Bucket-Setup
+# 3. node_exporter mit textfile collector (Paket prometheus-node-exporter);
+#    fuer das einmalige Bucket-Setup reicht 'docker pull minio/mc' - kein mc/aws
+#    auf dem Host noetig (Befehle: Abschnitt "S3-Bucket haerten")
 sudo mkdir -p /var/lib/prometheus/node-exporter   # Paket-Default; bei upstream-Binary: /var/lib/node_exporter/textfile
 
 # 4. Repo + .env + Secrets, dann weiter mit "Setup auf dem Backup-Host"
@@ -246,7 +326,7 @@ ls -lt /mnt/hdd/paperless/export 2>&1 | head -5
 - Google-Konto mit ausreichendem Kontingent (nur bei aktiviertem GDrive-Ziel)
 - Hetzner-S3-Bucket mit Object Lock **bei Erstellung**, Default-Retention **COMPLIANCE** (mind. 30 Tage für Hiscox CyberClear) und Lifecycle-Regel — komplettes Setup inkl. Gegenprüfung: Abschnitt „S3-Bucket härten"
 - Separater Admin-Zugang für Bucket-Management (Object Lock, Default-Retention, Lifecycle, Bucket-Policy): bei Hetzner das Console-Konto mit domain-unabhängiger 2FA bzw. ein eigenes Projekt für die Backup-Buckets — **nicht** ein zweiter S3-Key im selben Projekt, der automatisch dieselben Rechte hätte (Details: Abschnitt „S3-Bucket härten")
-- S3-API-Tool für das einmalige Bucket-Setup: **MinIO Client (`mc`)** oder AWS CLI v2 — die Hetzner Console kann Object Lock, Default-Retention, Lifecycle und Bucket-Policy **nicht** setzen (beim Anlegen sind dort nur Location/Name/Visibility wählbar)
+- S3-API-Tool für das einmalige Bucket-Setup: **MinIO Client per Docker** (`docker pull minio/mc`, keine Host-Installation) oder AWS CLI v2 — die Hetzner Console kann Object Lock, Default-Retention, Lifecycle und Bucket-Policy **nicht** setzen (beim Anlegen sind dort nur Location/Name/Visibility wählbar)
 
 ## Ersteinrichtung
 
@@ -366,27 +446,60 @@ aws s3api delete-object --bucket "$BUCKET" --endpoint-url "$ENDPOINT" \
   --key _smoke/smoke.txt --version-id "$VID"   # erwartet: AccessDenied
 ```
 
-**Alternativ mit dem MinIO Client (`mc`)** — dieselben Schritte, ein statisches Binary, von Hetzner als erster Weg dokumentiert:
+**Mit dem MinIO Client (`mc`) — per Docker, ohne Installation auf dem Host.** Hetzner dokumentiert `mc` als ersten Weg; das Image `minio/mc` reicht völlig und muss nicht ins System:
 
 ```bash
-mc alias set hetzner "$ENDPOINT" <ACCESS_KEY> <SECRET_KEY>
+docker pull minio/mc
+docker run --rm minio/mc --help          # Funktioniert? Dann weiter.
+
+# Credentials einmalig als Alias ablegen - in ein Config-Volume, sonst ist der
+# Alias nach jedem --rm wieder weg:
+mkdir -p ~/mc-config
+docker run --rm -v ~/mc-config:/root/.mc -it minio/mc \
+  alias set hetzner "$ENDPOINT" <ACCESS_KEY> <SECRET_KEY>
+docker run --rm -v ~/mc-config:/root/.mc minio/mc alias ls   # Kontrolle
 
 # 1. Bucket MIT Object Lock anlegen (Versioning ist danach automatisch an)
-mc mb hetzner/"$BUCKET" --with-lock --region fsn1
+docker run --rm -v ~/mc-config:/root/.mc minio/mc \
+  mb hetzner/"$BUCKET" --with-lock --region fsn1
 
 # 2. Default-Retention COMPLIANCE, 30 Tage
-mc retention set COMPLIANCE "30d" --default hetzner/"$BUCKET"
+docker run --rm -v ~/mc-config:/root/.mc minio/mc \
+  retention set COMPLIANCE "30d" --default hetzner/"$BUCKET"
 
-# 3. Gegenprüfen (Object-Lock-Status, Default-Retention, Lifecycle)
-mc stat hetzner/"$BUCKET"
-mc retention info --json --default hetzner/"$BUCKET"
+# 3. Gegenprüfen (Object-Lock-Status, Default-Retention)
+docker run --rm -v ~/mc-config:/root/.mc minio/mc stat hetzner/"$BUCKET"
+docker run --rm -v ~/mc-config:/root/.mc minio/mc retention info --json --default hetzner/"$BUCKET"
 
-# 4. Lifecycle: dieselbe JSON-Datei wie beim AWS-Weg (Import liest stdin)
-mc ilm rule import hetzner/"$BUCKET" < monitoring/s3-lifecycle.json
-mc ilm rule ls hetzner/"$BUCKET"
+# 4. Lifecycle: dieselbe JSON-Datei wie beim AWS-Weg (Import liest stdin,
+#    deshalb das Repo-Verzeichnis in den Container mounten und -i mitgeben)
+docker run --rm -i -v ~/mc-config:/root/.mc -v "$PWD:/work:ro" minio/mc \
+  ilm rule import hetzner/"$BUCKET" < /work/monitoring/s3-lifecycle.json
+docker run --rm -v ~/mc-config:/root/.mc minio/mc ilm rule ls hetzner/"$BUCKET"
+
+# 5. Smoke-Test: Object Lock wirkt wirklich (Bucket-Default greift beim Upload)
+printf 'object-lock smoke test %s\n' "$(date -u +%FT%TZ)" > /tmp/smoke.txt
+docker run --rm -v ~/mc-config:/root/.mc -v /tmp:/tmp:ro minio/mc \
+  cp /tmp/smoke.txt hetzner/"$BUCKET"/_smoke/smoke.txt
+docker run --rm -v ~/mc-config:/root/.mc minio/mc \
+  retention info hetzner/"$BUCKET"/_smoke/smoke.txt          # erwartet: COMPLIANCE + Datum
+# Gegenprobe: endgueltiges Loeschen MUSS scheitern (mit Versions-ID!)
+docker run --rm -v ~/mc-config:/root/.mc minio/mc \
+  rm --versions --force hetzner/"$BUCKET"/_smoke/smoke.txt   # erwartet: Fehler
+# Ohne --versions wuerde nur ein Delete-Marker gesetzt und mc meldet Erfolg -
+# das beweist nichts (Delete-Marker-Falle).
 ```
 
-Der Smoke-Test aus Schritt 5 oben gilt unverändert (Object Lock wirkt bucket-weit, nicht pro Tool); die Retention eines Objekts zeigt `mc retention info hetzner/"$BUCKET"/_smoke/smoke.txt`.
+Statt Alias-Volume gehen einzelne Befehle auch über die Umgebungsvariable `MC_HOST_<alias>` (`https://<ACCESS_KEY>:<SECRET_KEY>@<host>`):
+
+```bash
+export MC_HOST_hetzner="https://<ACCESS_KEY>:<SECRET_KEY>@fsn1.your-objectstorage.com"
+docker run --rm -e MC_HOST_hetzner minio/mc ls hetzner
+```
+
+**Beide Wege haben dasselbe Sicherheits-Problem:** Secret-Key in der Shell-History bzw. in der Prozessliste (`docker inspect`, `ps`). Deshalb einmalig ausführen, danach `history -d` bzw. `unset MC_HOST_hetzner`, und die Keys gehören ohnehin nur aus dem Admin-Konto (nicht aus der laufenden `.env`).
+
+Der Smoke-Test gilt für beide Tools (Object Lock wirkt bucket-weit, nicht pro Client); die Retention eines Objekts zeigt `mc retention info hetzner/"$BUCKET"/_smoke/smoke.txt`.
 
 **Vorsicht bei `mc ilm rule add`:** Die Kurzform `--expire-days N` löscht **aktuelle** Objekte nach N Tagen — für ein Backup fatal. Für diesen Stack nur die JSON-Datei importieren, sie enthält ausschließlich `NoncurrentVersionExpiration`, `AbortIncompleteMultipartUpload` und `ExpiredObjectDeleteMarker`. Wer die Regeln einzeln setzen will: `mc ilm rule add --noncurrent-expire-days 35 hetzner/"$BUCKET"` und `mc ilm rule add --expire-delete-marker hetzner/"$BUCKET"` — `AbortIncompleteMultipartUpload` deckt die Kurzform nicht ab, dafür beim JSON-Import bleiben.
 
@@ -503,6 +616,7 @@ Nur Vorbedingungen, ohne die gar nichts geht, brechen sofort ab (`die`): fehlend
 | `immich-db-dump`, `paperless-export` | App-eigener Dump/Export fehlt oder ist älter als 48 h |
 | `aio-borg`, `aio-borg-empty`, `aio-borg-lockfile`, `aio-borg-stale`, `aio-borg-copy-s3`, `aio-borg-copy-gdrive` | Borg-Repo fehlt, Mount ist leer, AIO-Backup läuft noch, **Borg-Repo ist älter als 2 Tage (AIO-Backup läuft nicht mehr!)**, Kopie auf eines der Ziele fehlgeschlagen |
 | `vm-dump-laeuft` | in `/data/vms` wird noch geschrieben (vm-dump-Job nicht fertig) → Tag `vms` übersprungen statt angerissene qcow2 sichern |
+| `vm-config-mount`, `vms-mount` | NFS-Mount vom KVM-Host fehlt — die Marker-Datei `.nfs-ok` ist nicht sichtbar (Prüfung nur aktiv, wenn `NFS_MARKER` in der `.env` gesetzt ist). Ohne sie würden die beiden **optionalen** Tags still übersprungen und die VM-Configs einfach fehlen |
 | `s3-copy` | `rclone copy` des lokalen S3-Repos ins Bucket fehlgeschlagen |
 
 `restore-check.sh` nutzt dieselbe Mechanik mit eigenen Namen (`restore-gdrive`, `restore-gdrive-empty`, `offsite-*`, `s3-byte-check`, `s3-sample-nodata`, `borg-config-s3`, `borg-config-gdrive`, `immich-crypt-listing`, `immich-crypt-readback`, `aio-borg`, `aio-borg-empty`); Bedeutung je Name steht in der Störungs-Tabelle im Monitoring-Abschnitt.

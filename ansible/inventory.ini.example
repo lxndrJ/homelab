@@ -6,12 +6,18 @@
 # schnellste Variante dokumentiert, gibt dem Backup-Host aber Vollzugriff
 # auf jede VM.
 [pve_vms]
-monitor-vm   ansible_host=192.168.1.11 ansible_user=root
-storj-vm     ansible_host=192.168.1.12 ansible_user=root
-gpu-vm       ansible_host=192.168.1.13 ansible_user=root
+# Namen muessen zu den Inventory-Hostnamen passen (frei waehlbar), die
+# ansible_host-Werte zu den echten IPs. VM-Namen auf dem KVM-Host pruefen:
+# virsh list --all  ->  Ist-Zustand thebigbang 01/2027: nextcloud-ubuntu24.04,
+# monitor-ubuntu24.04, gpu-ubuntu24.04, storj (running), fedora/lfcs/win10 (aus).
+# nextcloud-ubuntu24.04 ist der Backup-Host selbst und steht deshalb NICHT hier,
+# sondern in [backup_host] (ansible_connection=local, kein SSH auf sich selbst).
+monitor-ubuntu24.04   ansible_host=192.168.1.11 ansible_user=root
+storj                 ansible_host=192.168.1.12 ansible_user=root
+gpu-ubuntu24.04       ansible_host=192.168.1.13 ansible_user=root
 
 # Nicht-root-Variante (site.yml nutzt become: true, braucht also sudo):
-# monitor-vm   ansible_host=192.168.1.11 ansible_user=export ansible_become=true ansible_become_method=sudo
+# monitor-ubuntu24.04   ansible_host=192.168.1.11 ansible_user=export ansible_become=true ansible_become_method=sudo
 
 # Der KVM-Host selbst (Schicht 2 des Host-Backups): die Backup-VM exportiert
 # per SSH auch dessen /etc, Pakete, systemd-Units und cron.d.
@@ -26,6 +32,14 @@ kvm-host     ansible_host=192.168.1.1 ansible_user=root
 # ins restic-Repo. Siehe host_vars/relay.yml.example und backup/ssh/README.md.
 [vps]
 relay-vm     ansible_host=203.0.113.20 ansible_user=export ansible_become=true ansible_become_method=sudo
+
+# Der Backup-Host selbst (VM nextcloud-ubuntu24.04): dort laufen ansible und
+# docker compose, er sichert aber auch seine eigene Konfiguration (/etc, Docker-
+# Configs, fstab mit den NFS-Mounts, Cron, systemd-Units). Ohne diese Gruppe
+# waere ausgerechnet der Backup-Host nicht im Backup. ansible_connection=local
+# bedeutet: kein SSH, der Export liest direkt vom lokalen Dateisystem.
+[backup_host]
+nextcloud    ansible_connection=local
 
 [pve_vms:vars]
 # export_root steht bewusst NICHT hier: site.yml setzt es als Play-Variable für

@@ -5,7 +5,7 @@
 #   */15 * * * * root /srv/homelab/backup/monitoring/qcow2-metrics.sh
 set -eu
 
-IMAGES_DIR=${IMAGES_DIR:-/srv/images}
+IMAGES_DIR=${IMAGES_DIR:-/var/lib/libvirt/images}
 OUT_DIR=${OUT_DIR:-/var/lib/node_exporter/textfile}
 OUT="$OUT_DIR/qcow2-metrics.prom"
 TMP="$OUT_DIR/.qcow2-metrics.prom.$$"

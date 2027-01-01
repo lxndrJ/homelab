@@ -18,13 +18,18 @@ Environment=LIVE_BACKUP=yes
 # zurueck, Abbruch erfolgt nicht).
 Environment=FREEZE=yes
 # DOMAINS: VMs, deren Root-Disks gedumpt werden sollen (leer = alle VMs;
-# gilt fuer XML-Export und Image-Dump). Namen an die eigenen VMs anpassen.
-# DUMP_DIR sollte auf einer eigenen LV liegen, NICHT auf der Backup-HDD (die
-# haengt per Passthrough in der Backup-VM).
+# gilt fuer XML-Export und Image-Dump). Massgeblich ist die Ausgabe von
+# "virsh list --all" auf dem KVM-Host.
+# Ist-Zustand dieses Homelabs (thebigbang, 01/2027): die vier laufenden
+# Domains. Die gestoppten (fedora, lfcs, win10) sind bewusst nicht dabei -
+# gestoppte VMs wuerden per qemu-img convert vollstaendig gedumpt und koennen
+# DUMP_DIR (data_vg-backup_lv, 500G) sprengen. Bei Bedarf einzeln ergaenzen.
+# DUMP_DIR liegt auf einer eigenen LV, NICHT auf der Backup-HDD (die haengt
+# per Passthrough exklusiv in der VM nextcloud).
 # Quoting ist Pflicht: ohne Anfuehrungszeichen wuerde systemd nur den ersten
 # Namen zuweisen und die restlichen als eigene (ungueltige) Zuweisungen
 # verwerfen (systemd-analyze verify meldet das).
-Environment="DOMAINS=monitor-vm gpu-vm storj-vm"
+Environment="DOMAINS=nextcloud-ubuntu24.04 monitor-ubuntu24.04 gpu-ubuntu24.04 storj"
 # Type=oneshot hat kein Start-Timeout (und RuntimeMaxSec= wirkt bei oneshot
 # nicht): ein haengendes virsh/qemu-img wuerde die Unit unbegrenzt aktiv halten
 # und jeder Folgetag faellt aus. 4h ab 00:30 laesst Luft bis zum Backup 03:00;

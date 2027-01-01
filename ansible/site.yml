@@ -1,6 +1,9 @@
 ---
 - name: VM-Config-Export für das restic-Backup
-  hosts: pve_vms:kvm_host:vps
+  # backup_host = der Backup-Host selbst (VM nextcloud, ansible_connection=local):
+  # ohne ihn waere ausgerechnet der Host nicht im Backup, auf dem der Stack, die
+  # Docker-Configs, fstab/NFS-Mounts, Crons und Units liegen.
+  hosts: pve_vms:kvm_host:vps:backup_host
   gather_facts: true
   vars:
     export_root: /srv/vm-backups/ansible

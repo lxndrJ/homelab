@@ -40,25 +40,29 @@ groups:
           summary: "Backup-Lauf seit über 7 h ohne Erfolg"
           description: "homelab-backup.service ist gestartet, hat aber seit über 7 h keinen Erfolg gemeldet (TimeoutStartSec=7h beendet die Unit danach). Prüfung: journalctl -u homelab-backup.service, 'docker ps -a --filter name=homelab-backup-run' (Waisen-Container?), 'flock' von Sonntags-Check/Prune belegt, GDrive-Tagesquota oder Bandbreite. Ein geplanter mehrtägiger Erstlauf gehört OHNE Unit gefahren (Timer stoppen, 'docker compose run --rm backup /scripts/backup.sh' in tmux) - dann entsteht keine Start-Metrik und dieser Alert feuert nicht."
 
+      # KVM-Host (thebigbang): VM-Disks-Pool und Dump-Verzeichnis. /srv existiert
+      # dort nicht als eigenes Dateisystem (liegt auf /), deshalb die echten
+      # Mountpoints: ubuntu-vg-vm_pool und data_vg-backup_lv (/srv/vzdump).
       - alert: HostPoolFillingUp
         expr: |
-          predict_linear(node_filesystem_avail_bytes{mountpoint="/srv"}[24h], 7*86400) < 0
-          and node_filesystem_avail_bytes{mountpoint="/srv"} / node_filesystem_size_bytes{mountpoint="/srv"} < 0.2
+          predict_linear(node_filesystem_avail_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump"}[24h], 7*86400) < 0
+          and node_filesystem_avail_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump"}
+            / node_filesystem_size_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump"} < 0.2
         for: 30m
         labels:
           severity: warning
         annotations:
-          summary: "Images-Pool wird in ~7 Tagen voll"
-          description: "Bei aktuellem Trend ist /srv in 7 Tagen aufgebraucht - Overlays verkleinern (virt-sparsify) oder Platte erweitern."
+          summary: "KVM-Pool {{ $labels.mountpoint }} wird in ~7 Tagen voll"
+          description: "Bei aktuellem Trend ist {{ $labels.mountpoint }} auf dem KVM-Host in 7 Tagen aufgebraucht (/var/lib/libvirt/images = VM-Disks, /srv/vzdump = VM-Image-Dumps auf data_vg-backup_lv, 500G). Maßnahmen: DOMAINS in homelab-vm-dump.service reduzieren oder DUMP_IMAGES=no, Overlays mit virt-sparsify verkleinern, LV erweitern. qcow2_image_size_bytes zeigt die größten Images."
 
       - alert: HostPoolCritical
-        expr: (1 - node_filesystem_avail_bytes{mountpoint="/srv"} / node_filesystem_size_bytes{mountpoint="/srv"}) > 0.9
+        expr: (1 - node_filesystem_avail_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump"} / node_filesystem_size_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump"}) > 0.9
         for: 5m
         labels:
           severity: critical
         annotations:
-          summary: "Images-Pool zu 90 % voll"
-          description: "VMs können bei vollem Pool einfrieren (I/O error). Sofort Platz schaffen."
+          summary: "KVM-Pool {{ $labels.mountpoint }} zu 90 % voll"
+          description: "VMs können bei vollem Pool einfrieren (I/O error), Image-Dumps schlagen fehl. Sofort Platz schaffen."
 
       # --- Vorstufen des Backup-Laufs (VM-Dump 00:30, Ansible-Export 02:30) ---
       # Beide liefern nur "optionale" restic-Tags: ohne diese Metriken bleibt ein
@@ -191,26 +195,27 @@ groups:
       # append-only rclone-Kopie auf den Object-Lock-Bucket), das VPS-Staging
       # ist ein rsync-Spiegel. Ohne diese Metrik fällt das Wachstum erst auf,
       # wenn /srv voll ist und der nächtliche Lauf scheitert.
-      # Annahme: die Staging-Bereiche liegen auf dem Host, dessen node_exporter
-      # auch mountpoint="/srv" liefert (Defaults aus .env.example). on(instance)
-      # ist Pflicht, sonst vergleicht PromQL die vollen Label-Mengen (path/fs
-      # links, device/fstype/mountpoint rechts) und die Regel feuert nie;
-      # group_left(), weil links mehrere Serien pro Instanz liegen (ein Bereich
-      # je Pfad). Zieht das Staging auf ein anderes Dateisystem um, muss der
-      # mountpoint hier angepasst werden - das fs-Label von
-      # backup_staging_bytes{path,fs} zeigt in Grafana, wo die Bereiche wirklich
-      # liegen, und BackupStagingMetricsMissing meldet ganz fehlende Serien.
+      # Annahme: die Staging-Bereiche liegen auf /mnt/hdd (3.6T, die per
+      # Passthrough in der VM nextcloud steckt) und werden vom node_exporter
+      # desselben Hosts gescrapt. NICHT /srv: das liegt auf nextcloud auf der
+      # Root-Partition mit nur ~44G frei. on(instance) ist Pflicht, sonst
+      # vergleicht PromQL die vollen Label-Mengen (path/fs links,
+      # device/fstype/mountpoint rechts) und die Regel feuert nie; group_left(),
+      # weil links mehrere Serien pro Instanz liegen (ein Bereich je Pfad).
+      # Das fs-Label von backup_staging_bytes{path,fs} zeigt in Grafana, wo die
+      # Bereiche wirklich liegen; BackupStagingMetricsMissing meldet ganz
+      # fehlende Serien.
 
       - alert: BackupStagingOutgrowsDisk
         expr: |
           (predict_linear(backup_staging_bytes[14d], 30*86400) - backup_staging_bytes)
-            > on(instance) group_left() node_filesystem_avail_bytes{mountpoint="/srv"}
+            > on(instance) group_left() node_filesystem_avail_bytes{mountpoint="/mnt/hdd"}
         for: 6h
         labels:
           severity: warning
         annotations:
-          summary: "Backup-Staging wächst schneller als freier Platz auf /srv (~30 Tage)"
-          description: "Bei aktuellem Trend braucht dieser Staging-Bereich in 30 Tagen mehr Platz, als auf /srv frei ist ({{ $labels.path }}). Optionen: DUMP_IMAGES einschränken, S3_STAGING_DIR auf eine eigene Platte verlegen (.env-Pfad + Compose-Mount, danach mountpoint in dieser Regel anpassen), LV erweitern. Achtung: das Hetzner-Bucket wächst ebenfalls append-only (1-TB-Inklusivkontingent gilt für ALLE Buckets des Accounts) - manuell mit 'rclone size hetzner:homelab-backups' prüfen, dafür gibt es keine API-Metrik."
+          summary: "Backup-Staging wächst schneller als freier Platz auf /mnt/hdd (~30 Tage)"
+          description: "Bei aktuellem Trend braucht dieser Staging-Bereich in 30 Tagen mehr Platz, als auf /mnt/hdd frei ist ({{ $labels.path }}). Optionen: DUMP_IMAGES einschränken, S3_STAGING_DIR auf eine andere Platte verlegen (.env-Pfad + Compose-Mount + mountpoint in dieser Regel), Platte erweitern. Achtung: das Hetzner-Bucket wächst ebenfalls append-only (1-TB-Inklusivkontingent gilt für ALLE Buckets des Accounts) - manuell mit 'rclone size hetzner:homelab-backups' prüfen, dafür gibt es keine API-Metrik."
 
       - alert: BackupStagingMetricsMissing
         expr: absent(backup_staging_total_bytes)

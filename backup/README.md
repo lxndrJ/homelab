@@ -84,8 +84,47 @@ flowchart LR
 
 ## Ersteinrichtung
 
+### Repo clonen: wo liegt was auf welchem Host
+
+`backup/` und `ansible/` sind **Ordner im Repo** — die legst du nicht an, sie kommen mit dem Clone. Selbst erstellt werden müssen nur die gitignored Echt-Dateien (`.env`, `config/rclone.conf`, `config/restic-password`, `config/ssh-vps/`, `ansible/inventory.ini`, `ansible/host_vars/*.yml`) und die Host-Verzeichnisse aus der `.env`.
+
+Clone-Ziel ist auf **beiden** Hosts `/srv/homelab`, weil Units und Cron-Beispiele diesen Pfad hardcodieren (`WorkingDirectory=/srv/homelab/backup`, `ExecStart=/srv/homelab/backup/scripts/libvirt-vm-backup.sh`, `WorkingDirectory=/srv/homelab/ansible`):
+
 ```bash
-cd backup
+sudo mkdir -p /srv
+sudo git clone https://github.com/lxndrJ/homelab /srv/homelab
+sudo chown -R "$USER": /srv/homelab
+```
+
+Ein anderer Pfad geht ebenfalls — dann aber in **allen** Units und Cron-Einträgen ersetzen (die `sed`-Befehle stehen bei den jeweiligen Installations-Schritten unten):
+
+```bash
+sudo sed -i 's|/srv/homelab|/DEIN/PFAD/homelab|' /etc/systemd/system/homelab-*.service
+```
+
+| Host | braucht vom Repo | zusätzlich auf dem Host |
+|---|---|---|
+| **Backup-Host** (Docker-VM) | komplettes Repo: `backup/` (Compose, Skripte, Units, Monitoring) und `ansible/` (Config-Export) | Docker + Compose, `flock` (util-linux), node_exporter mit textfile-Collector, NFS-Client für `VM_CONFIG_DIR` und `VM_BACKUP_DIR`, Backup-HDD per Passthrough, echte `.env` + Secrets |
+| **KVM-/libvirt-Host** | nur `backup/scripts/libvirt-vm-backup.sh`, `backup/systemd/homelab-vm-dump.*`, `backup/monitoring/qcow2-metrics.sh` | `virsh`/`qemu-img`, NFS-Server für `CONF_DIR` (`/srv/vm-backups/libvirt-config`) und `DUMP_DIR` (`/srv/vzdump`), `IMAGES_DIR` mit Basis-Images + Overlays |
+| **nextcloud-VM** | nichts | AIO-Borg-Backup schreibt auf die HDD; Uhrzeit so wählen, dass der Lauf **vor 02:00 fertig** ist |
+| **Strato-VPS** | nichts (Pull-Modell!) | nur `authorized_keys` mit `restrict`/`from=` für den Backup-Host, siehe `ssh/README.md` — dort liegen **keine** Backup-Credentials |
+
+**Topologie-Falle:** Die Backup-HDD hängt exklusiv per Passthrough in der Backup-VM, der KVM-Host kann nicht direkt darauf schreiben. `DUMP_DIR` liegt deshalb auf einer **eigenen LV des KVM-Hosts** (nicht auf der Backup-HDD) und wird zusammen mit `CONF_DIR` per NFS in die Backup-VM geholt. Der Ansible-Export läuft auf der Backup-VM und schreibt per `delegate_to: localhost` in dasselbe `/srv/vm-backups/ansible` — also in den NFS-Mount. Beide Exporte landen damit in einem Verzeichnisbaum, den `backup.sh` als `/data/vm-config` sichert (getrennte Unterordner `ansible/` und `libvirt-config/`, kein Überschreiben).
+
+**Host-Verzeichnisse vor dem ersten `docker compose`-Aufruf anlegen bzw. mounten.** Fehlende Bind-Mount-Quellen legt Docker selbst an — leer und root-gehörig. Das sieht aus wie eine vorhandene Quelle und endet seit dem `<tag>-empty`-Guard als fehlgeschlagener Lauf (besser als still, aber vermeidbar):
+
+```bash
+# Staging/Restore (Pfade aus der .env, Beispiele = Defaults aus .env.example)
+sudo mkdir -p /srv/backup-repos/s3 /srv/vps-staging /srv/restore
+
+# Quellen muessen MOUNTS sein, nicht nur existieren:
+mountpoint /mnt/aio-backup /srv/immich /srv/vm-backups /srv/vzdump /opt/paperless /opt/n8n /opt/traefik
+```
+
+### Setup auf dem Backup-Host
+
+```bash
+cd /srv/homelab/backup
 cp .env.example .env
 # .env anpassen: Pfade, HDD-Mounts, S3-Remote, BACKUP_TARGET_*-Schalter
 
@@ -103,6 +142,17 @@ docker compose run --rm backup /scripts/init.sh
 
 `init.sh` prüft nur die Remotes **aktiverter** Ziele, initialisiert das GDrive-restRepo und das lokale S3-restRepo. Der erste Backup-Lauf kopiert das lokale S3-Repo anschließend nach Hetzner S3.
 
+**Reihenfolge einhalten** — die Buckets müssen *vor* dem ersten Upload existieren und gehärtet sein, sonst landen Objekte ohne Object Lock/Default-Retention im Bucket und sind danach nicht mehr geschützt:
+
+1. Repo clonen (`/srv/homelab`), `.env` aus `.env.example` anlegen und Pfade/Ziel-Schalter setzen, `config/restic-password` + `config/rclone.conf` erzeugen (`chmod 600`).
+2. Host-Verzeichnisse anlegen bzw. Mounts prüfen (siehe oben), auf dem KVM-Host NFS-Export für `CONF_DIR`/`DUMP_DIR` einrichten.
+3. **Beide S3-Buckets anlegen und härten**: Object Lock bei der Erstellung, `DefaultRetention` COMPLIANCE 30 Tage, Lifecycle-Regel, Smoke-Test mit `--version-id` → Abschnitt „S3-Bucket härten". Geht nur per `mc` oder AWS CLI, **nicht** über die Hetzner Console.
+4. App-seitige Backups einrichten: Immich Database Dump Settings (02:00, keep 30), Paperless-`document_exporter` per Host-Cron (01:00), AIO-Borg-Uhrzeit (fertig vor 02:00).
+5. `docker compose build` und `docker compose run --rm backup /scripts/init.sh` (Remotes + Repos).
+6. Units/Timer installieren und enablen (Abschnitt „Automatisierung"), Crons für `qcow2-metrics.sh` (KVM-Host) und `staging-metrics.sh` (Backup-Host) eintragen, Alert-Regeln in Prometheus einbinden.
+7. **Ersten Lauf manuell fahren**, nicht per Timer: `docker compose run --rm backup /scripts/backup.sh` in `tmux`/`screen`. Grund: der GDrive-Erstlauf kann wegen der Tagesquota mehrere Nächte brauchen, und `TimeoutStartSec=7h` gilt auch für `systemctl start` → Abschnitt „GDrive-Tagesquota".
+8. Kontrolle: `sh /srv/homelab/backup/monitoring/host-inventory.sh` auf beiden Hosts, danach `restore-check.sh` einmal manuell (Abschnitt „Restore-Test") und `systemctl list-timers 'homelab-*'` gegen die Timeline-Tabelle prüfen.
+
 **Sicherheit:** `.env`, `config/rclone.conf` (inklusive der crypt-Passwörter) und `config/restic-password` sind via `.gitignore` geschützt und dürfen **niemals committed** werden. Ohne restic-Passwort und crypt-Passwörter ist ein Restore unmöglich — alles im Passwort-Manager ablegen und getrennt vom Repo aufbewahren.
 
 ### S3-Bucket härten (einmalig): Object Lock, Default-Retention, Lifecycle
@@ -114,7 +164,7 @@ Object Lock muss **bei der Bucket-Erstellung** aktiviert werden (nachträglich n
 > **Zwei Wege, beide von Hetzner dokumentiert:** MinIO Client (`mc`, ein statisches Binary, von Hetzner als Erstes genannt) oder AWS CLI v2. `mc` vermeidet die AWS-CLI-Stolperfalle mit `addressing_style` in `~/.aws/config`.
 
 ```bash
-cd backup
+cd /srv/homelab/backup
 ENDPOINT=https://fsn1.your-objectstorage.com
 BUCKET=homelab-backups
 
@@ -235,7 +285,7 @@ Der Export-Ordner im Container wird per Volume auf `PAPERLESS_EXPORT_DIR` des Ho
 ## Betrieb
 
 ```bash
-cd backup
+cd /srv/homelab/backup
 
 # Backup ausführen (alle aktivierten Ziele)
 docker compose run --rm backup /scripts/backup.sh
@@ -538,7 +588,7 @@ Host-Pool-Platz (`/srv`) überwacht der normale node_exporter (`node_filesystem_
 ## Restore
 
 ```bash
-cd backup
+cd /srv/homelab/backup
 
 # Snapshots ansehen (jede Quelle liegt auf beiden Zielen)
 docker compose run --rm backup /scripts/list.sh gdrive
@@ -580,7 +630,7 @@ Für `restore.sh s3` kopiert das Skript das S3-Repo zunächst in ein temporäres
 `scripts/restore-check.sh` beantwortet die Frage, die ein grüner Upload-Lauf nicht beantwortet: **Kommen die Daten aus den externen Kopien zurück?** `check.sh` prüft nur die Repo-Integrität (bei S3 sogar nur das *lokale* Repo), deshalb läuft dieser Test zusätzlich — automatisch monatlich am 15. um 08:00 (`homelab-backup-restore-check.timer`), manuell jederzeit:
 
 ```bash
-cd backup
+cd /srv/homelab/backup
 docker compose run --rm backup /scripts/restore-check.sh
 ```
 
@@ -597,7 +647,7 @@ Fehlerverhalten wie bei `backup.sh`: Jede Prüfung meldet ihren Fehler einzeln (
 **Tiefer Restore-Test aus der S3-Kopie (quartalsweise, manuell):** Stufe 2 belegt die Vollständigkeit der S3-Kopie und Stufe 3 die Lesbarkeit echter Bytes daraus — aber dass sich aus ihr ein kompletter Snapshot rekonstruieren lässt, prüft nur der echte Weg. Deshalb zusätzlich quartalsweise (und nach größeren Änderungen) manuell:
 
 ```bash
-cd backup
+cd /srv/homelab/backup
 docker compose run --rm backup /scripts/restore.sh s3 latest /restore
 ls -la /srv/restore/data/            # RESTORE_DIR aus der .env
 docker compose run --rm backup /scripts/restore.sh s3 latest /restore /data/traefik

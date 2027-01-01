@@ -91,7 +91,14 @@ fi
 
 sec "Werkzeuge"
 for t in flock docker du findmnt df timeout rclone restic mc aws borg qemu-img virsh ansible-playbook node_exporter git; do
-  if have "$t"; then printf 'OK    %-18s %s\n' "$t" "$(command -v "$t")"; else printf '-     %-18s nicht installiert\n' "$t"; fi
+  # Formatstring darf nicht mit '-' beginnen: dash (auf Ubuntu /bin/sh) lehnt
+  # 'printf -- ...' ab ("Illegal option -"), BusyBox ash nicht. Deshalb das
+  # Minus als Argument uebergeben statt ins Format zu schreiben.
+  if have "$t"; then
+    printf '%-6s %-18s %s\n' "OK" "$t" "$(command -v "$t")"
+  else
+    printf '%-6s %-18s %s\n' "-" "$t" "nicht installiert"
+  fi
 done
 have docker && docker compose version 2>/dev/null | head -1
 have flock && printf 'flock: %s\n' "$(flock --version 2>&1 | head -1)"
@@ -251,6 +258,20 @@ if have docker; then
   docker ps -a --filter 'name=homelab-' --format '{{.Names}}\t{{.Status}}' 2>/dev/null
 else
   echo "(kein docker oder kein Zugriff - auf dem KVM-Host normal)"
+fi
+
+sec "Docker-Bind-Mounts der laufenden Container (echte Quellpfade fuer die .env)"
+# Nur Pfade, keine Inhalte: zeigt, wo die Host-Verzeichnisse der Apps wirklich
+# liegen (IMMICH_DATA, PAPERLESS_DATA, N8N_DATA, TRAEFIK_CONFIG, AIO_BORG_DIR,
+# PAPERLESS_EXPORT_DIR). Genau diese Werte gehoeren in backup/.env - die
+# Defaults aus .env.example (/srv/..., /opt/...) passen oft nicht.
+if have docker && docker ps >/dev/null 2>&1; then
+  for c in $(docker ps --format '{{.Names}}' 2>/dev/null); do
+    printf '\n-- %s\n' "$c"
+    docker inspect -f '{{range .Mounts}}   {{.Type}}  {{.Source}} -> {{.Destination}}{{if .RW}} (rw){{else}} (ro){{end}}{{"\n"}}{{end}}' "$c" 2>/dev/null
+  done
+else
+  echo "(kein docker oder kein Zugriff)"
 fi
 
 sec "KVM/libvirt (nur auf dem Virtualisierungshost relevant)"

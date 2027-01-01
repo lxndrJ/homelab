@@ -27,6 +27,7 @@ Für den Abgleich zwischen Repo und echten Hosts gibt es `backup/monitoring/host
 ## Shell-/Ansible-Stil
 
 - Alle Skripte sind `#!/bin/sh` (BusyBox/Alpine) — **keine Bashismen** (Arrays, `[[ ]]`, `local` in Bash-Form usw.).
+- Skripte nicht nur mit `sh -n` prüfen, sondern auch **mit `dash` ausführen**: auf Ubuntu/Debian ist `/bin/sh` = dash und strenger als BusyBox ash. Beispiel: ein `printf`-Format, das mit `-` beginnt, ist dort ein Fehler (`Illegal option -`), BusyBox winkt es durch — das Minus als Argument übergeben, nicht ins Format schreiben.
 - `$extra` (backup.sh) sowie `$S3_LOCK_FLAGS` und `$RCLONE_NET_FLAGS` (lib.sh) sind **absichtlich** unquoted (Word-Splitting, im Code kommentiert) — nicht "reparieren".
 - `while read`-Schleifen **nie** am Ende einer Pipeline schreiben (`find … | while read`): die Schleife läuft dann in einer Subshell, Änderungen an `FAILURES`/`note_failure` gehen verloren. Liste in eine Datei und mit `done < "$datei"` lesen (so in `restore-check.sh`).
 - `failed_when: false` bei den `/etc`-Syncs in `site.yml` ist Absicht: nicht jede VM hat alle Pfade.

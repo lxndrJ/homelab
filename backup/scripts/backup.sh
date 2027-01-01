@@ -81,6 +81,28 @@ backup_source_all traefik /data/traefik critical
 # wird die Quelle still uebersprungen statt jeden Lauf kippen zu lassen.
 backup_source_all open-webui /data/open-webui optional
 backup_source_all searxng /data/searxng optional
+
+# --- NFS-Mount-Praesenz (opt-in per NFS_MARKER) -------------------------------
+# /data/vm-config und /data/vms kommen per NFS vom KVM-Host. Faellt der Mount
+# weg (Reboot vor NFS, Server down, falsche fstab), sieht der Container ein
+# leeres LOKALES Verzeichnis - und weil beide Tags optional sind, wuerde das
+# still uebersprungen: kein VM-Config-Backup, aber auch kein Fehler. Der Marker
+# ist eine Datei, die auf dem NFS-SERVER liegt und deshalb nur bei haengendem
+# Mount sichtbar ist.
+# Einrichtung: NFS_MARKER=.nfs-ok in backup/.env setzen UND auf dem KVM-Host
+#   sudo touch /srv/vm-backups/.nfs-ok /srv/vzdump/.nfs-ok
+# Leer (Default) = Pruefung aus, z. B. wenn beide Verzeichnisse lokal liegen.
+if [ -n "${NFS_MARKER:-}" ]; then
+  if [ -d /data/vm-config ] && [ ! -f "/data/vm-config/$NFS_MARKER" ]; then
+    log "CRITICAL /data/vm-config ohne Marker '$NFS_MARKER' - NFS-Mount vom KVM-Host fehlt?"
+    note_failure vm-config-mount
+  fi
+  if [ -d /data/vms ] && [ ! -f "/data/vms/$NFS_MARKER" ]; then
+    log "CRITICAL /data/vms ohne Marker '$NFS_MARKER' - NFS-Mount vom KVM-Host fehlt?"
+    note_failure vms-mount
+  fi
+fi
+
 backup_source_all vm-config /data/vm-config optional
 
 # --- VM-Image-Dumps: nur sichern, wenn der Export-Job fertig ist --------------

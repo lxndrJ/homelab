@@ -20,6 +20,8 @@ python3 -c 'import yaml,sys; yaml.safe_load(open("backup/monitoring/prometheus-a
 
 shellcheck ist im Repo nicht konfiguriert. `docker compose config` braucht Docker-Berechtigung auf dem jeweiligen Host; die YAML-/JSON-Prüfungen oben sind der Ersatz, wenn `docker` nicht verfügbar ist.
 
+`backup/README.md` enthält zwei **Mermaid**-Blöcke (Datenfluss mit Host-Pfaden/Mounts/Zielen, Timeline-Gantt mit den `TimeoutStartSec`-Budgets). Bei Änderungen an Timern, Pfaden, Mounts, Guards oder Zielen **mitziehen** — sonst widerspricht das Bild der Tabelle direkt daneben. Syntax optional mit Node prüfen (`npm i --no-save mermaid`, dann `await mermaid.parse(<block>)`); GitHub rendert Mermaid nativ, ein Syntaxfehler fällt dort also erst beim Lesen auf.
+
 ## Shell-/Ansible-Stil
 
 - Alle Skripte sind `#!/bin/sh` (BusyBox/Alpine) — **keine Bashismen** (Arrays, `[[ ]]`, `local` in Bash-Form usw.).

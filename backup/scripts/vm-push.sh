@@ -34,6 +34,14 @@ PUSH_TARGET=${PUSH_TARGET:?PUSH_TARGET=vmpush@<backup-host> erforderlich}
 PUSH_CONF_DEST=${PUSH_CONF_DEST:-vm-backups/libvirt-config}
 PUSH_DUMP_DEST=${PUSH_DUMP_DEST:-vzdump}
 PUSH_DUMPS=${PUSH_DUMPS:-yes}
+# Quellen nach ERFOLGREICHEM Push leeren (nur Inhalt, nicht das Verzeichnis).
+# Default nein: die LV ist dediziert, die zweite Kopie kostet nichts und ist ein
+# lokaler Puffer, falls auf dem Backup-Host etwas schiefgeht. Sinnvoll wird "yes"
+# erst, wenn die LV schrumpfen soll oder der Platz anderswo gebraucht wird.
+# Sicherheit: geloescht wird ausschliesslich nach rsync-Exit 0; eine leere Quelle
+# wird uebersprungen (kein --delete gegen ein leeres Verzeichnis, sonst wuerde
+# das Ziel auf dem Backup-Host geleert).
+PURGE_AFTER_PUSH=${PURGE_AFTER_PUSH:-no}
 SSH_KEY=${SSH_KEY:-/root/.ssh/id_ed25519_vmpush}
 KNOWN_HOSTS=${KNOWN_HOSTS:-/root/.ssh/known_hosts}
 # SSH_OPTS und RSYNC_OPTS sind absichtlich unquoted (mehrere Optionen, ein Wert)
@@ -61,6 +69,9 @@ push_dir() {
   dest=$3
   if [ ! -d "$src" ]; then
     # Kein Fehler: bei DUMP_IMAGES=no bleibt DUMP_DIR z. B. leer bzw. fehlt.
+    # WICHTIG: leere/fehlende Quelle bedeutet auch "nicht pushen" - ein
+    # rsync --delete gegen ein leeres Verzeichnis wuerde das Ziel leerraeumen.
+    # Das ist die Absicherung fuer PURGE_AFTER_PUSH (Quelle ist danach leer).
     log "skip $name: $src existiert nicht"
     return 0
   fi
@@ -69,8 +80,21 @@ push_dir() {
     return 0
   fi
   log "push $name: $src -> $PUSH_TARGET:$dest"
-  rsync $RSYNC_OPTS -e "ssh $SSH_OPTS" "$src/" "$PUSH_TARGET:$dest/" ||
+  if rsync $RSYNC_OPTS -e "ssh $SSH_OPTS" "$src/" "$PUSH_TARGET:$dest/"; then
+    log "push ok: $name"
+    if [ "$PURGE_AFTER_PUSH" = "yes" ]; then
+      # Erst NACH erfolgreichem rsync loeschen, und nur den Inhalt (nicht das
+      # Verzeichnis selbst). Das flock stellt sicher, dass kein Dump laeuft,
+      # deshalb duerfen auch *.partial/scratch-* weg. Schlaegt das Loeschen
+      # fehl, ist das ein eigener Fehler - die Daten sind dann aber sicher
+      # gepusht, es bleibt nur der Platz belegt.
+      log "purge: loesche Inhalt von $src (Push war erfolgreich)"
+      find "$src" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null ||
+        note_failure "purge-$name"
+    fi
+  else
     note_failure "push-$name"
+  fi
 }
 
 push_dir libvirt-config "$CONF_DIR" "$PUSH_CONF_DEST"

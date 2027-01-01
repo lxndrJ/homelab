@@ -17,6 +17,12 @@ Environment=DUMP_DIR=/srv/vzdump
 Environment=PUSH_TARGET=vmpush@nextcloud
 Environment=PUSH_CONF_DEST=vm-backups/libvirt-config
 Environment=PUSH_DUMP_DEST=vzdump
+# Quellen nach erfolgreichem Push leeren? Default "no": die LV ist dediziert,
+# die zusaetzliche lokale Kopie kostet nichts und puffert, falls auf dem
+# Backup-Host etwas schiefgeht. "yes" lohnt erst, wenn die LV schrumpfen soll.
+# DUMP_DIR bleibt dabei auf der dedizierten LV - NICHT auf / (Hypervisor bricht
+# bei vollem Root-FS) und nicht in vm_pool (live VM-Disks bekommen I/O-Fehler).
+Environment=PURGE_AFTER_PUSH=no
 Environment=SSH_KEY=/root/.ssh/id_ed25519_vmpush
 Environment=KNOWN_HOSTS=/root/.ssh/known_hosts
 # Metrik-Ziel: Default des Ubuntu-Pakets prometheus-node-exporter (dorthin

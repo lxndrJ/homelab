@@ -179,6 +179,20 @@ Lokal schreiben (`.partial` + atomarer Rename) und dann `rsync` (Checksummen, Re
 
 **Wann virtiofs sinnvoll ist:** für nicht-kritische, read-mostly gemeinsame Daten — z. B. LLM-Gewichte/Model-Caches aus `llm_pool` für `gpu-ubuntu24.04`, geteilte Medien, ISO-/Installationsmedien, Build-Caches. Faustregel: die Daten sind reproduzierbar, ein Hänger des Mounts blockiert keinen kritischen Job, der Export ist `<readonly/>` und auf einen engen Pfad begrenzt (`passthrough` vererbt Host-Rechte, `virtiofsd` läuft als root), und der einmalige Kaltstart der jeweiligen VM ist vertretbar. **Nicht** für den Backup-Pfad — dort bleibt es bei `vm-push.sh` (rsync/SSH).
 
+**Option: Quellen nach dem Push leeren (`PURGE_AFTER_PUSH=yes`)** — die LV wird damit zum reinen Scratch, die Dumps existieren nur noch auf dem Backup-Host (plus in den restic-Repos). Default ist `no`, denn die LV ist dediziert und die zweite lokale Kopie kostet nichts; sinnvoll wird `yes` erst, wenn `backup_lv` schrumpfen soll oder der Platz in `data_vg` anderswo gebraucht wird.
+
+Sicherheit: gelöscht wird **ausschließlich nach `rsync`-Exit 0**, und nur der Inhalt (nicht das Verzeichnis). Eine leere Quelle wird übersprungen — das ist gleichzeitig die Absicherung dagegen, dass `rsync --delete` das Ziel auf dem Backup-Host leerräumt. Das `flock` garantiert, dass beim Löschen kein Dump läuft, also dürfen auch `*.partial`/`scratch-*` weg.
+
+**`DUMP_DIR` muss dabei auf der dedizierten LV bleiben.** Der Ort des Scratch bestimmt den Blast Radius, wenn ein Dump mehr Platz braucht als gedacht (Peak = alle Dumps + eine `.partial`-Datei):
+
+| `DUMP_DIR` auf | frei (Stand 01/2027) | Folge bei Platzmangel |
+|---|---|---|
+| `/` (root LV) | 212G | **Der Hypervisor selbst** bricht: journald/libvirtd/SSH schreiben nicht mehr, VMs können pausieren |
+| `vm_pool` (`/var/lib/libvirt/images`) | 380G | **Alle VMs** bekommen I/O-Fehler bzw. read-only-Dateisysteme (dort liegen die live VM-Disks); dazu Dump-I/O auf derselben NVMe wie die VMs |
+| **`backup_lv` → `/srv/vzdump`** | 466G | Nur der Backup-Job scheitert (`HostPoolCritical` meldet es), Apps und VMs laufen weiter |
+
+`PURGE_AFTER_PUSH` ändert an dieser Bewertung nichts: Es macht die LV *leer*, aber nicht *kleiner* — freier Platz in `data_vg` entsteht erst durch `lvreduce` (ext4-Schrumpfen braucht `umount` und ist die riskanteste LVM-Operation; bei flüchtigen Dump-Daten vertretbar, aber bewusst als eigener Schritt). Wer den Scratch-Bedarf wirklich drücken will, müsste Dump und Push pro VM verzahnen (Peak = eine VM statt alle) — das ist eine Änderung an `libvirt-vm-backup.sh`/`vm-push.sh`, nicht an der LV-Wahl.
+
 **Ablauf:** `homelab-vm-dump.timer` 00:30 → `homelab-vm-push.timer` 02:00 (wartet am gemeinsamen `flock /run/lock/homelab-vm-dump.lock`, falls der Dump noch läuft) → Ansible-Export 02:30 → `backup.sh` 03:00 liest **lokale** Pfade auf `nextcloud`.
 
 **Einrichtung auf `nextcloud`** (Push-User + Zielverzeichnis, Vorlagen in `ssh/README.md`):
@@ -848,7 +862,7 @@ Die Backup-Metrik wird erst nach einem erfolgreichen Lauf **aller aktivierten Zi
 | `RestoreCheckTooOld` | `journalctl -u homelab-backup-restore-check.service -n 300`, Log nach `restore check finished WITH FAILURES` | Je nach Name in der Failure-Liste: `restore-gdrive` (restic-Lock/Token/Repo) oder `restore-gdrive-empty` (Restore lieferte keine Dateien), `offsite-s3-restic`/`offsite-aio-borg-s3`/`offsite-aio-borg-gdrive`/`offsite-vps-s3` (Offsite-Kopie unvollständig = ein Upload-Lauf hat nicht alles kopiert), `aio-borg`/`aio-borg-empty` (Borg-Repo fehlt oder Mount leer), `s3-sample-nodata` (lokales S3-Repo ohne `data/`), `s3-byte-check` (Objekt ließ sich nicht aus S3 lesen **oder** sha256 weicht ab — Datenkorruption!), `immich-crypt-listing`/`immich-crypt-readback` (crypt-Passwörter, Dump-Pfad oder Lesezugriff) |
 | `VpsBackupTooOld` | `journalctl -u homelab-vps-backup.service -n 200` auf dem Backup-Host, Log nach `vps backup finished WITH FAILURES` | Failure-Namen: `umami-dump` (SSH/`docker exec` auf dem VPS, Container-Name geändert), `rsync:<pfad>` (Pfad in `VPS_STRATO_SYNC_PATHS` existiert nicht mehr), `vps-s3-copy` (S3-Key/Kontingent/Netz). Außerdem: SSH-Key/`known_hosts` in `config/ssh-vps/`, `TimeoutStartSec=2h` hat einen Hänger beendet; `VPS_STRATO_SSH` leer = Job springt still und schreibt **keine** Metrik → `VpsBackupNeverRan` |
 | `BackupStagingOutgrowsDisk` | `du -sh /mnt/hdd/backup-repos/s3 /mnt/hdd/vps-staging`, `df -h /mnt/hdd` | Staging wächst schneller als Platte frei wird → `DUMP_IMAGES=no`, `S3_STAGING_DIR` auf eigene Platte verlegen, LV erweitern |
-| `HostPoolFillingUp` / `HostPoolCritical` | `df -h /srv`, `lvs`, `qcow2_image_size_bytes` in Grafana | Overlays mit `virt-sparsify --in-place` verkleinern (VM gestoppt), altes Basis-Image löschen, LV erweitern |
+| `HostPoolFillingUp` / `HostPoolCritical` | `df -h /var/lib/libvirt/images /srv/vzdump`, `lvs`, `qcow2_image_size_bytes` in Grafana | Overlays mit `virt-sparsify --in-place` verkleinern (VM gestoppt), altes Basis-Image löschen, LV erweitern |
 
 ### qcow2/Overlay-Grössen
 
@@ -858,7 +872,7 @@ Die Backup-Metrik wird erst nach einem erfolgreichen Lauf **aller aktivierten Zi
 
 `monitoring/staging-metrics.sh` (Cron auf dem **Docker-Host**, alle 6 h) schreibt `backup_staging_bytes{path}` je Staging-Bereich und `backup_staging_total_bytes` als Summe. Beide Bereiche wachsen, ohne dass der Stack etwas löscht: das lokale S3-restRepo ist die Quelle der append-only rclone-Kopie auf den Object-Lock-Bucket (kein Prune, siehe `prune.sh`), das VPS-Staging ist ein `rsync`-Spiegel. Die Pfade liest das Skript aus der `.env` (ohne sie zu sourcen — einzelne Werte enthalten unquoted Leerzeichen), Defaults entsprechen `.env.example`.
 
-Der Alert `BackupStagingOutgrowsDisk` vergleicht den 14-Tage-Trend mit dem aktuell freien Platz auf `/srv` (`predict_linear`) und meldet sich, wenn das Staging innerhalb von 30 Tagen mehr Platz bräuchte, als frei ist. Annahme: beide Staging-Bereiche liegen auf demselben Dateisystem wie `mountpoint="/srv"` — sonst den `mountpoint` in der Regel anpassen.
+Der Alert `BackupStagingOutgrowsDisk` vergleicht den 14-Tage-Trend mit dem aktuell freien Platz auf `/mnt/hdd` (`predict_linear`) und meldet sich, wenn das Staging innerhalb von 30 Tagen mehr Platz bräuchte, als frei ist. Annahme: beide Staging-Bereiche liegen auf `/mnt/hdd` — sonst den `mountpoint` in der Regel anpassen (das `fs`-Label der Metrik zeigt, wo sie wirklich liegen).
 
 Für das **Hetzner-Bucket** gibt es keine API-Metrik; Verbrauch manuell prüfen (`rclone size hetzner:homelab-backups`, `rclone size hetzner:homelab-vps`), das 1-TB-Inklusivkontingent gilt für alle Buckets des Accounts gemeinsam.
 

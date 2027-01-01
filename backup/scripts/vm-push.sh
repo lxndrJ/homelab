@@ -16,7 +16,9 @@
 #
 # Einrichtung auf dem Backup-Host: backup/ssh/README.md, Abschnitt
 # "VM-Push (KVM-Host -> Backup-Host)". Kurzform:
-#   useradd --home /mnt/hdd/vm-incoming --shell /usr/sbin/nologin vmpush
+#   useradd --home /mnt/hdd/vm-incoming --shell /bin/sh vmpush
+#     (NICHT nologin: sshd fuehrt den Forced Command als 'shell -c' aus, und
+#      nologin fuehrt nichts aus -> 'This account is currently not available.')
 #   authorized_keys: restrict,from=<IP-KVM>,command="rrsync /mnt/hdd/vm-incoming" <pubkey>
 # und PUSH_TARGET/PUSH_*_DEST passend zu diesem rrsync-Pfad.
 set -eu
@@ -52,6 +54,11 @@ SSH_OPTS="-i $SSH_KEY -o UserKnownHostsFile=$KNOWN_HOSTS -o StrictHostKeyCheckin
 # zu warten; --inplace bewusst NICHT, damit rsync Temporaer-Dateien schreibt
 # und atomar umbenennt - ein gleichzeitig lesender Backup-Lauf sieht deshalb
 # nie eine halbe Datei.
+# --exclude: Scratch-/Partial-Artefakte gehoeren nicht auf den Backup-Host
+# (gleiche Liste wie config/excludes/vms.txt fuer restic). Sie waeren sonst
+# toter Ballast auf der HDD; liegengebliebene *.partial eines abgebrochenen
+# Dumps sind keine fertigen Images. Achtung: --delete loescht ausgeschlossene
+# Dateien im Ziel NICHT mit - Altlasten dort einmalig manuell entfernen.
 # --delete NUR im Spiegel-Modus (PURGE_AFTER_PUSH=no): die Quelle ist ein
 # dauerhafter Bestand, das Ziel soll ihm exakt folgen. Im Purge-Modus ist die
 # Quelle dagegen eine Warteschlange, die nach jedem Push geleert wird: schlaegt
@@ -60,7 +67,7 @@ SSH_OPTS="-i $SSH_KEY -o UserKnownHostsFile=$KNOWN_HOSTS -o StrictHostKeyCheckin
 # Ohne --delete wird das Ziel zur Union "letzter guter Stand pro VM"; verwaiste
 # Dumps geloeschter/umbenannter VMs raeumt man gelegentlich manuell auf
 # (backup/README.md, "Fehlerbilder").
-RSYNC_OPTS="-a --partial --timeout=600 --info=stats1"
+RSYNC_OPTS="-a --partial --timeout=600 --info=stats1 --exclude=*.partial --exclude=*.scratch --exclude=scratch-*"
 if [ "$PURGE_AFTER_PUSH" != "yes" ]; then
   RSYNC_OPTS="$RSYNC_OPTS --delete"
 fi
@@ -68,6 +75,13 @@ fi
 [ -f "$SSH_KEY" ] || die "SSH-Key fehlt: $SSH_KEY (Setup: backup/ssh/README.md)"
 [ -f "$KNOWN_HOSTS" ] || die "known_hosts fehlt: $KNOWN_HOSTS (ssh-keyscan des Backup-Hosts)"
 command -v rsync >/dev/null 2>&1 || die "rsync fehlt auf dem KVM-Host (apt install rsync)"
+# Guard: rsync MUSS echtes rsync sein. Fremd-Binarys gleichen Namens (z. B.
+# Rust-Nachbauten) scheitern mit unlesbaren Fehlern ("error: unexpected
+# argument '-v' found") und kennen die Optionen unten nicht (--info,
+# --partial). --version von echtem rsync beginnt mit "rsync  version ...".
+# Real passiert 01/2027: Fremd-Binary im PATH, echtes rsync nicht installiert.
+rsync --version 2>/dev/null | head -1 | grep -qi "^rsync" ||
+  die "rsync im PATH ($(command -v rsync)) ist kein echtes rsync (--version beginnt nicht mit 'rsync'). Konflikte anzeigen: type -a rsync; Fix: apt install rsync und das Fremd-Binary umbenennen/entfernen."
 
 FAILURES=""
 note_failure() {

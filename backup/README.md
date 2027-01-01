@@ -2,6 +2,28 @@
 
 Sichert **alle Quellen** — **Immich** (Daten + DB-Dump), **Paperless, n8n, Traefik, VM-Config und VM-Dumps** — verschlüsselt per restic auf **beide Ziele**: **Google Drive** und **Hetzner S3 Object Storage**. Das **Nextcloud-AIO-Borg-Repo** wird per `rclone copy` ebenfalls auf beide Ziele kopiert. Das S3-Ziel ist mit Object Lock (COMPLIANCE) unveränderbar — die garantierte Löschsperre kommt aus der Retention, nicht aus den Zugriffsrechten (Hetzner-S3-Keys gelten standardmäßig projektweit mit Lese- und Schreibrechten; Least Privilege muss per separatem Projekt oder Bucket Policy selbst gebaut werden). Beide Ziele sind per `.env` einzeln abschaltbar.
 
+> **Schnellstart:** Der lineare Einrichtungsweg steht in [`SETUP.md`](SETUP.md) —
+> Schritt für Schritt für beide Hosts, inkl. der Install-Skripte
+> [`install/kvm-host.sh`](install/kvm-host.sh) (`thebigbang`) und
+> [`install/backup-host.sh`](install/backup-host.sh) (`nextcloud`): idempotent,
+> `-n` = Dry-Run, `-e` = Timer enablen. Sie erledigen Verzeichnisse, Units/Timer,
+> Crons und optional den Push-User `vmpush`; Secrets, `.env` und SSH-Keys bleiben
+> manuell. Diese README ist das Referenzwerk (Architektur, Entscheidungen,
+> Betrieb, Restore).
+
+## Inhalt
+
+- [Architektur](#architektur) — Datenfluss, Dual-Target, Staging
+- [Topologie dieses Homelabs](#topologie-dieses-homelabs-ist-zustand-012027) — Ist-Zustand; Einrichtung auf [`thebigbang`](#einrichtung-auf-thebigbang-kvm-host) und [`nextcloud`](#einrichtung-auf-nextcloud-app--und-backup-host); [S3-Bucket härten](#s3-bucket-härten-einmalig-object-lock-default-retention-lifecycle)
+- [Voraussetzungen](#voraussetzungen)
+- [Ersteinrichtung](#ersteinrichtung) — Repo, [Setup auf dem Backup-Host](#setup-auf-dem-backup-host), [konkrete `.env`-Werte](#konkrete-env-werte-aus-den-container-mounts-abgeleitet-stand-012027)
+- [Betrieb](#betrieb) — [Automatisierung](#automatisierung-systemd-auf-dem-docker-host), [Timeline](#timeline-wer-wann-läuft), Fehlerverhalten, Host-Inventar
+- [Golden-Image-VMs](#golden-image-vms-qcow2-overlays)
+- [Monitoring](#monitoring-prometheusgrafana) — Frische-Metriken, Alerts, Staging-Wachstum
+- [Restore](#restore) — inkl. [monatlichem Restore-Test](#restore-test-monatlich-automatisiert)
+- [Konfiguration](#konfiguration)
+- [Hinweise](#hinweise)
+
 ## Architektur
 
 ```
@@ -125,8 +147,13 @@ Zwei Hosts, inventarisiert mit `monitoring/host-inventory.sh`:
 | `PURGE_AFTER_PUSH=no` (Default) | **2S** — alter Dump und neue `.partial`-Datei liegen während des Laufs gleichzeitig auf der LV → passt für S ≤ ~230G |
 | `PURGE_AFTER_PUSH=yes` | **S** — Scratch ist nach jedem erfolgreichen Push leer; erst nötig, wenn `S` über ~230G wächst oder `backup_lv` verkleinert werden soll |
 
+**Gemessen (01/2027, erster Real-Lauf): S = 281G** — `nextcloud` 122G, `monitor` 78G, `gpu` 66G, `storj` 17G (nur die Datei-Root-Disks; Passthrough zählt nicht). Damit passt der Spiegel-Modus (**2S = 562G**) **nicht** in die 466G nutzbar — der nächste Dump-Lauf liefe in ENOSPC. Zwei Optionen:
+
+- **A) `PURGE_AFTER_PUSH=yes`** (Empfehlung, kein LVM-Eingriff): Peak = S = 281G, nach jedem erfolgreichen Push ist der Scratch leer. Die dauerhafte lokale Kopie liegt auf der Backup-HDD (zweites physisches Medium), der Host-Scratch ist nur Puffer. Restrisiko: nach *fehlgeschlagenem* Push Peak 2S → ENOSPC trifft nur den Dump-Job und heilt nach dem nächsten erfolgreichen Push. Setzen: `sudo PURGE_AFTER_PUSH=yes sh backup/install/kvm-host.sh` (der Drop-in-Merge behält übrige Overrides wie `PUSH_TARGET`).
+- **B) `sudo lvextend -r -L +250G /dev/data_vg/backup_lv`** (online, VFree 363G → 113G): Spiegel-Modus bleibt, zwei persistente lokale Kopien auf zwei Medien, auch der Failed-Push-Fall passt (562G < ~700G nutzbar).
+
 ```bash
-# Messen: Dump EINMAL laufen lassen. Unit installiert? Dann:
+# (Erneut) messen: Dump EINMAL laufen lassen. Unit installiert? Dann:
 sudo systemctl start homelab-vm-dump.service
 # sonst manuell (LIVE_BACKUP=yes noetig - alle vier Domains laufen):
 #   sudo CONF_DIR=/srv/vm-backups/libvirt-config DUMP_DIR=/srv/vzdump \
@@ -182,7 +209,7 @@ sudo mount -a && df -h /srv/vzdump
 | **iSCSI** | dasselbe Problem, für gleichzeitigen rw-Zugriff bräuchte es OCFS2/GFS2 |
 | **direkt streamen** (`qemu-img convert … ssh://…`) | kein Resume, keine Atomarität: ein Netzwerk-Hickup mitten im Convert ergibt einen kaputten Dump **ohne** Fehlermeldung |
 
-Ausgeschlossen ist damit nur, **dieselbe LV gleichzeitig auf beiden Seiten rw zu mounten** — der Zwischenspeicher bleibt auf dem Host, das Ziel ist ein normales Verzeichnis auf der Backup-HDD, dazwischen transportiert rsync/SSH. Lokal schreiben (`.partial` + atomarer Rename) und dann `rsync` (Checksummen, Resume) ist prüfbar und wiederholbar. `rsync` ohne `--inplace` schreibt zudem Temp-Dateien und benennt um — ein gleichzeitig lesender Backup-Lauf sieht nie eine halbe Datei.
+Ausgeschlossen ist damit nur, **dieselbe LV gleichzeitig auf beiden Seiten rw zu mounten** — der Zwischenspeicher bleibt auf dem Host, das Ziel ist ein normales Verzeichnis auf der Backup-HDD, dazwischen transportiert rsync/SSH. Lokal schreiben (`.partial` + atomarer Rename) und dann `rsync` (Checksummen, Resume) ist prüfbar und wiederholbar. Der Push lässt Scratch-/Partial-Artefakte außen vor (`--exclude=scratch-* --exclude=*.scratch --exclude=*.partial`, gleiche Liste wie `config/excludes/vms.txt`); Achtung: `--delete` entfernt ausgeschlossene Altlasten im Ziel nicht mit — dort einmalig manuell aufräumen. `rsync` ohne `--inplace` schreibt zudem Temp-Dateien und benennt um — ein gleichzeitig lesender Backup-Lauf sieht nie eine halbe Datei.
 
 **Warum nicht virtiofs?** virtiofs (host → guest, `<filesystem type='mount' accessmode='passthrough'>`) wäre technisch der eleganteste Mount: kein Netzwerk-Dienst, und `passthrough` löst das `chmod 700`-Problem von `CONF_DIR` ohne jede `root_squash`-Diskussion (virtiofsd läuft als root, der Backup-Container auch). Als **Transportweg für den primären Backup-Pfad** scheidet es trotzdem aus:
 
@@ -216,7 +243,11 @@ Sicherheit: gelöscht wird **ausschließlich nach `rsync`-Exit 0**, und nur der 
 # rrsync-Root: bewusst EIN eigenes Verzeichnis, nicht /mnt/hdd - der Push-Key
 # darf nicht in immich-library, das Borg-Repo oder das Staging schreiben koennen.
 sudo mkdir -p /mnt/hdd/vm-incoming/vm-backups/libvirt-config /mnt/hdd/vm-incoming/vzdump
-sudo useradd --system --home /mnt/hdd/vm-incoming --shell /usr/sbin/nologin vmpush
+# Push-User. Shell MUSS /bin/sh sein (nicht nologin!): sshd fuehrt den Forced
+# Command als 'shell -c "rrsync ..."' aus - nologin fuehrt prinzipiell nichts
+# aus und meldet nur 'This account is currently not available.'. Der Schutz
+# vor interaktivem Login kommt von restrict (kein PTY) + from= + Forced Command.
+sudo useradd --system --home /mnt/hdd/vm-incoming --shell /bin/sh vmpush
 sudo chown -R vmpush:vmpush /mnt/hdd/vm-incoming
 sudo chmod 700 /mnt/hdd/vm-incoming
 
@@ -246,7 +277,13 @@ Im Container werden daraus `/data/vm-config` und `/data/vms`. Die Push-Ziele in 
 ```bash
 sudo ssh-keygen -t ed25519 -f /root/.ssh/id_ed25519_vmpush -N '' -C 'vm-push@thebigbang'
 ssh-keyscan -H <IP-NEXTCLOUD> | sudo tee -a /root/.ssh/known_hosts   # StrictHostKeyChecking=yes
-sudo ssh -i /root/.ssh/id_ed25519_vmpush vmpush@<IP-NEXTCLOUD> true  # muss ohne Passwort klappen
+sudo ssh -i /root/.ssh/id_ed25519_vmpush vmpush@<IP-NEXTCLOUD> true
+#   Erwartet: eine rrsync-Abweisung ('true' ist kein rsync-Kommando) - das ist
+#   der Beweis, dass Auth + Forced Command funktionieren. Permission denied
+#   (publickey) waere dagegen Key/from=/Rechte-kaputt. Echter Beweis per Testdatei:
+echo ok | sudo tee /tmp/push-test.txt
+sudo rsync -av -e 'ssh -i /root/.ssh/id_ed25519_vmpush' /tmp/push-test.txt vmpush@<IP-NEXTCLOUD>:vzdump/
+#   auf nextcloud: ls -l /mnt/hdd/vm-incoming/vzdump/push-test.txt, danach rm
 ```
 
 **Verifikation:**
@@ -264,7 +301,11 @@ cat /var/lib/prometheus/node-exporter/homelab-vm-push.prom              # Metrik
 
 | Symptom | Ursache / Fix |
 |---|---|
-| `Permission denied (publickey)` | `authorized_keys`-Besitzer/Rechte (`vmpush`, 700/600), `from=<IP>` passt nicht, Key nicht eingetragen |
+| `Permission denied (publickey)` | **Erst die Client-Seite:** Test ohne `sudo` ausgeführt? Der Key liegt unter `/root/.ssh/id_ed25519_vmpush` (root, 600) und ist für Normalnutzer unlesbar — ssh schickt dann `Warning: Identity file … not accessible` voraus und bietet keinen Key an. Sonst Server-Seite: `authorized_keys`-Besitzer/Rechte (`vmpush`, 700/600), `from=<IP>` passt nicht (`ip route get <IP-NEXTCLOUD>` auf `thebigbang` = Quelle?), Key nicht oder falsch eingetragen, `sudo journalctl -u ssh -n 30` auf `nextcloud` zeigt die Richtung (`bad ownership or modes` = StrictModes, `Failed publickey` = Key/`from=`) |
+| `This account is currently not available.` | `vmpush` hat `/usr/sbin/nologin` als Login-Shell: sshd führt den Forced Command **über die Login-Shell** aus (`shell -c …`), nologin führt nichts aus. Fix: `sudo usermod --shell /bin/sh vmpush` — der Schutz vor interaktivem Login kommt von `restrict` (kein PTY) + `from=` + Forced Command, nicht vom Shell-Eintrag |
+| `protocol version mismatch -- is your shell clean?` (rsync, exit 2) | Dasselbe in anderer Verkleidung: die Remote-Login-Shell ist (noch) `nologin` — der Satz landet auf **stdout**, wo rsync den Protokoll-Gruß (`@RSYNCD: …`) erwartet. Test: `ssh … true` zeigt den Klartext; Fix: `usermod --shell /bin/sh vmpush`. Allgemein gilt: alles, was die Remote-Seite auf stdout schreibt (Shell-rc, Banner, Wrapper), erzeugt diesen Fehler — `ssh … true \| od -c` macht die Bytes sichtbar |
+| `error: unexpected argument '…' found` bei rsync (oder andere ungewohnte Wortwahl) | Fremd-Binary gleichen Namens im PATH (z. B. Rust-Nachbau), echtes rsync fehlt oder wird verdeckt: `type -a rsync`, `rsync --version \| head -1` muss mit `rsync  version 3.x` antworten; Fix: `sudo apt install -y rsync`, danach `hash -r`, Shadowing-Kandidaten in `/usr/local/bin`/`~/.cargo/bin` umbenennen. `vm-push.sh` bricht diesen Fall vorab mit klarer Meldung ab (Versions-Guard) |
+| `Unable to negotiate … no matching host key type … sk-ssh-ed25519@openssh.com [preauth]` im sshd-Journal | Harmloses Noise von `ssh-keyscan`: der probiert mehrere Host-Key-Typen in getrennten Verbindungen (inkl. FIDO/`sk-`-Typen); hat der Server solche Keys nicht, wird dieser eine Probe-Lauf abgewiesen, während die übrigen Typen normal in `known_hosts` landen. `[preauth]` = vor der Authentifizierung — kein vmpush-Problem |
 | `rrsync: command not found` / `Badly quoted command` | Pfad im `command="…"` stimmt nicht — `command -v rrsync` bzw. `/usr/share/doc/rsync/support/rrsync` prüfen |
 | `rsync: ... outside module` / Zugriff verweigert | `PUSH_*_DEST` liegt außerhalb des `rrsync`-Roots (absolute Pfade oder `..` sind tabu) |
 | Push grün, aber `vm-push-stale` im Backup-Lauf | `VM_CONFIG_DIR`/`VM_BACKUP_DIR` zeigen nicht auf die Push-Ziele, oder `rsync -a` wurde ohne Zeiterhalt konfiguriert |
@@ -376,6 +417,8 @@ ls -lt /mnt/hdd/paperless/export 2>&1 | head -5
 - S3-API-Tool für das einmalige Bucket-Setup: **MinIO Client per Docker** (`docker pull minio/mc`, keine Host-Installation) oder AWS CLI v2 — die Hetzner Console kann Object Lock, Default-Retention, Lifecycle und Bucket-Policy **nicht** setzen (beim Anlegen sind dort nur Location/Name/Visibility wählbar)
 
 ## Ersteinrichtung
+
+> Mechanische Teile (Verzeichnisse, Units/Timer, Crons, Push-User) erledigen die Install-Skripte — linearer Fahrplan: [`SETUP.md`](SETUP.md).
 
 ### Repo clonen: wo liegt was auf welchem Host
 
@@ -710,6 +753,8 @@ Nur Vorbedingungen, ohne die gar nichts geht, brechen sofort ab (`die`): fehlend
 
 ### Automatisierung (systemd, auf dem Docker-Host)
 
+> Installation auch per Skript: `sudo sh backup/install/backup-host.sh [-n|-e]` (Units/Timer/Crons, idempotent; auf dem KVM-Host: `install/kvm-host.sh`) — siehe [`SETUP.md`](SETUP.md).
+
 ```bash
 sudo cp backup/systemd/homelab-backup*.{service,timer} \
         backup/systemd/homelab-vps-backup.{service,timer} /etc/systemd/system/
@@ -826,6 +871,11 @@ Cron-Alternative: `30 0 * * * root CONF_DIR=/srv/vm-backups/libvirt-config DUMP_
 - `DOMAINS` leer = alle VMs; sonst Liste von Domain-Namen. Gilt für XML-Export **und** Image-Dumps.
 - `DUMP_DIR` auf eine eigene LV legen (`data_vg-backup_lv` → `/srv/vzdump`) — **nicht** in `vm_pool` (live VM-Disks), **nicht** auf die Backup-HDD: Die hängt per Passthrough exklusiv in der Backup-VM, der Host kann nicht direkt darauf schreiben. Auf den Backup-Host kommen Configs und Dumps per `vm-push.sh` (rsync/SSH), nicht per NFS; das Ziel `/mnt/hdd/vm-incoming` ist ein normales Verzeichnis auf der Backup-HDD — bewusst: zweites physisches Medium neben der Scratch-NVMe.
 - Block-Geräte (LVs, durchgereichte Disks wie Storj-Platten) werden beim Image-Dump immer übersprungen — gestoppt wie live. File-basierte Root-Disks (qcow2) werden gedumpt.
+- **Fehler sind Fehler, keine Skips:** Scheitern `backup-begin`, der NBD-Port, `qemu-img convert` oder `domjobabort`, sammelt das Skript die Fehler (`note_failure`), die übrigen Domains laufen weiter, und es endet mit **exit 1** — die Unit bleibt rot, `vm_dump_last_success` wird nicht geschrieben, `VmDumpTooOld` feuert. Die virsh-Fehlermeldung steht eingerückt im Journal unter `backup-begin fehlgeschlagen`. Bewusst **kein** Fehler: „keine dumpbaren Datei-Disks“ (z. B. `storj`, nur Passthrough) und laufende VMs bei `LIVE_BACKUP=no`. (Früher wurde nur „ueberspringe“ geloggt und exit 0 zurückgegeben — Realfall 01/2027: alle Live-Dumps scheiterten still, Unit und Metrik waren grün.)
+- **Scratch-Verzeichnisse gehören dem QEMU-User:** Beim Pull-Backup legt QEMU (nicht root!) die Scratch-Datei in `DUMP_DIR/scratch-<vm>/` selbst an — das Skript chownt das Verzeichnis auf User/Gruppe aus `/etc/libvirt/qemu.conf` (Ubuntu-Default `libvirt-qemu:kvm`). Root-eigene 755er-Verzeichnisse führen sonst zu `backup-begin`-Fehlern mit Permission denied. Bleibt es dabei: AppArmor prüfen (`sudo journalctl -k | grep -i apparmor | grep -i DENIED | tail`); gibt virt-aa-helper den Scratch-Pfad nicht frei, in `/etc/apparmor.d/local/abstractions/libvirt-qemu` ergänzen: `/srv/vzdump/** rwk,` und `sudo systemctl reload apparmor`.
+- **Scratch-Aufräumen passiert im Skript:** Nach `domjobabort` entfernt das Skript `scratch-<vm>/` per `rm -rf` — libvirt/QEMU räumt die Scratch-Datei beim Job-Abort nicht zuverlässig weg (Realfall 01/2027: die Verzeichnisse blieben nach jedem Lauf liegen). `rmdir` würde nur leere Verzeichnisse erwischen; die Reste würden sich über die Nächte summieren und mitgepusht. Der Push nimmt Scratch-/Partial-Artefakte zusätzlich per `--exclude` aus (gleiche Liste wie `config/excludes/vms.txt`).
+- **`FREEZE=yes` braucht qemu-guest-agent im Gast** (`sudo apt install qemu-guest-agent` in der VM, dann `virsh qemu-agent-command <domain> '{"execute":"guest-info"}'` als Test). Ohne Agent läuft der Dump crash-consistent weiter (kein Fehler) — Datenbank-Konsistenz kommt ohnehin aus den DB-Dumps bzw. dem AIO-Borg-Repo, nicht aus dem Image.
+- **NBD-Port wählt das Skript:** Ubuntu-24.04-libvirt (10.0) verlangt einen expliziten TCP-Port im Pull-Backup-XML (`Operation not supported: <domainbackup> must specify TCP port for now` — Realfall 01/2027); nur neuere libvirt-Versionen wählen ihn selbst. Das Skript scannt mit `ss` einen freien Port im Bereich `NBD_PORT_START`–`NBD_PORT_END` (Default 10809–10899, Server nur auf 127.0.0.1; ohne `ss`: python3-Fallback). Kollision im Millisekunden-Fenster zwischen Scan und Bind → sichtbarer `backup-begin`-Fehler, der nächste Lauf scannt neu.
 - Restore einer VM-Definition: `virsh define <vm>.xml`; Disk-Image zurückkopieren und in der XML auf den Pfad zeigen lassen.
 - Die Exporte landen in **beiden** restic-Repos (S3 + GDrive); das lokale S3-Repo wird per `rclone copy` nach Hetzner S3 kopiert.
 
@@ -910,7 +960,7 @@ Die Backup-Metrik wird erst nach einem erfolgreichen Lauf **aller aktivierten Zi
 |---|---|---|
 | `BackupTooOld` / `BackupNeverRan` | `systemctl status homelab-backup.service`, `journalctl -u homelab-backup.service -n 200`, `docker compose logs` | rclone-Token abgelaufen (`init.sh` erneut laufen lassen), S3-Key ungültig, Volume voll, `TimeoutStartSec=7h` hat einen Hänger beendet, `aio-lockfile` steht noch → AIO-Backup-Zeit prüfen, `aio-borg-stale` → **AIO-Backup läuft nicht mehr** (Port 8080 > Backup & update), `aio-borg-empty`/`<tag>-empty` → Mount prüfen, `vm-dump-laeuft` → vm-dump-Timer (00:30) oder `VM_DUMP_QUIET_MINUTES` prüfen, Immich-Database-dump-Settings prüfen (`immich-db-dump`), Paperless-Export-Cron prüfen (`paperless-export`) |
 | `BackupRunningTooLong` | `journalctl -u homelab-backup.service -f`, `docker ps -a --filter name=homelab-backup-run`, `systemctl status homelab-backup-check.service homelab-backup-maintenance.service` | Lauf hängt oder ist ohne Erfolg geblieben: flock von einem langen Sonntags-Check/Prune belegt, GDrive-Tagesquota ausgeschöpft, Bandbreite, `TimeoutStartSec=7h` hat die Unit beendet (dann `docker ps -a` auf Waisen-Container prüfen), oder ein geplanter mehrtägiger Erstlauf wurde entgegen der Doku per Unit statt manuell gefahren |
-| `VmDumpTooOld` / `VmDumpNeverRan` | `journalctl -u homelab-vm-dump.service -n 200` auf dem KVM-Host | `libvirtd` nicht aktiv, `DUMP_DIR`-LV voll, `virsh backup-begin`/NBD-Fehler, `DOMAINS`-Name umbenannt |
+| `VmDumpTooOld` / `VmDumpNeverRan` | `journalctl -u homelab-vm-dump.service -n 200` auf dem KVM-Host — die virsh-Fehlermeldung steht jetzt eingerückt unter `backup-begin fehlgeschlagen` | `libvirtd` nicht aktiv, `DUMP_DIR`-LV voll, `virsh backup-begin`/NBD-Fehler (Permission denied → Scratch-Eigentümer/AppArmor, siehe „VMs (KVM/libvirt)“), `DOMAINS`-Name umbenannt |
 | `VmPushTooOld` | `journalctl -u homelab-vm-push.service -n 200` auf dem KVM-Host, `ls -l /mnt/hdd/vm-incoming/vm-backups/libvirt-config` auf dem Backup-Host | `Permission denied (publickey)` (Key/Rechte/`from=`), `rrsync`-Pfad im Forced Command falsch, `PUSH_*_DEST` außerhalb des rrsync-Roots, Zielverzeichnis gehört nicht `vmpush`, flock wird vom vm-dump gehalten, `TimeoutStartSec=6h` hat einen Hänger beendet |
 | `AnsibleExportTooOld` / `AnsibleExportNeverRan` | `journalctl -u homelab-ansible-export.service -n 200`, `/var/log/ansible-export.log` | VM offline, SSH-Key fehlt, `known_hosts` veraltet (Host-Key geändert → neu einscannen, siehe `../ansible/README.md`) |
 | `BackupCheckTooOld` | `journalctl -u homelab-backup-check.service -n 200` | **Repo-Korruption** (`restic check` hat Fehler gefunden) oder der Check lief wegen eines Locks/Timeouts nicht durch → sofort manuell `check.sh` laufen lassen, bei Korruption `restic rebuild-index`/Restore aus der zweiten Kopie |

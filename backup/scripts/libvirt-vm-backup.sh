@@ -18,9 +18,32 @@ LIVE_BACKUP=${LIVE_BACKUP:-no}
 FREEZE=${FREEZE:-no}
 DOMAINS=${DOMAINS:-}
 
+# Fehler-Buchhaltung wie in backup.sh/vm-push.sh: Einzelfehler (backup-begin,
+# NBD-Port, qemu-img convert, domjobabort) werden gesammelt, die uebrigen
+# Domains laufen weiter, am Ende folgt exit 1. Die Unit bleibt dann rot, die
+# Frische-Metrik wird NICHT geschrieben und VmDumpTooOld feuert. Frueher wurde
+# nur "ueberspringe" geloggt und exit 0 zurueckgegeben: alle Live-Dumps konnten
+# still scheitern, waehrend Metrik und Backup-Lauf gruen blieben (Realfall
+# 01/2027: backup-begin schlug fuer jede laufende VM fehl, Unit war gruen).
+FAILURES=""
+note_failure() {
+  FAILURES="${FAILURES}${FAILURES:+ }$1"
+  echo "ERROR: '$1' fehlgeschlagen - die uebrigen Domains laufen weiter"
+}
+
+# QEMU laeuft NICHT als root und legt die Scratch-Dateien beim Pull-Backup
+# selbst an: die Scratch-Verzeichnisse muessen diesem User gehoeren, sonst
+# scheitert backup-begin mit Permission denied. User/Group aus qemu.conf
+# (Ubuntu-Default, wenn auskommentiert: libvirt-qemu:kvm).
+QEMU_USER=$(sed -n 's/^[[:space:]]*user[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' /etc/libvirt/qemu.conf 2>/dev/null | tail -n 1)
+QEMU_GROUP=$(sed -n 's/^[[:space:]]*group[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' /etc/libvirt/qemu.conf 2>/dev/null | tail -n 1)
+QEMU_USER=${QEMU_USER:-libvirt-qemu}
+QEMU_GROUP=${QEMU_GROUP:-kvm}
+
 mkdir -p "$CONF_DIR/pools" "$CONF_DIR/nvram" "$DUMP_DIR"
-# VM-XMls/NVRAM/LVM-Metadaten koennen Secrets und Interna enthalten:
-# Verzeichnis nur fuer root lesbar (der Backup-Container liest es per NFS als root).
+# VM-XMLs/NVRAM/LVM-Metadaten koennen Secrets und Interna enthalten:
+# Verzeichnis nur fuer root lesbar (der Backup-Container liest es per Bind-Mount
+# als root; auf den Backup-Host kommt es per vm-push.sh).
 chmod 700 "$CONF_DIR"
 
 export_domain() {
@@ -66,57 +89,104 @@ if command -v vgs >/dev/null 2>&1; then
 fi
 
 # Live-Dump einer laufenden VM per virsh backup-begin im PULL-Modus:
-# libvirt startet pro VM einen NBD-Export auf 127.0.0.1 (Port vergibt libvirt;
-# die Ausgabe von backup-begin enthaelt KEINE URLs - Port und Exportnamen stehen
-# nur in virsh backup-dumpxml). qemu-img liest die Exports (Exportname =
-# Disk-Target, Sicht ist raw) und schreibt qcow2 nach DUMP_DIR. Scratch-Dateien
-# (Gast-Writes waehrend des Dumps) liegen auf der Dump-LV, libvirt legt sie
-# selbst an und loescht sie beim Job-Ende. Block-Geraete (LVs/Passthrough) und
-# ISO-Laufwerke werden mit backup='no' markiert - sie sind entweder anderweitig
-# gesichert (z. B. HDD) oder bewusst nicht dumpbar (z. B. Storj-Nodes).
+# libvirt startet pro VM einen NBD-Export auf 127.0.0.1. ACHTUNG: Ubuntu 24.04
+# (libvirt 10.0) verlangt einen EXPLIZITEN TCP-Port im Backup-XML ("must
+# specify TCP port for now", Realfall 01/2027) - nur neuere libvirt-Versionen
+# waehlen ihn selbst. Deshalb sucht find_free_port einen freien Port (ss-Scan
+# ueber NBD_PORT_START..NBD_PORT_END, Default 10809-10899; python3-Fallback).
+# qemu-img liest die Exports (Exportname = Disk-Target, Sicht ist raw) und
+# schreibt qcow2 nach DUMP_DIR. Scratch-Dateien (Gast-Writes waehrend des
+# Dumps) liegen auf der Dump-LV, libvirt/QEMU legt sie selbst an und loescht
+# sie beim Job-Ende - deshalb gehoert das Scratch-Verzeichnis dem QEMU-User.
+# Block-Geraete (LVs/Passthrough) und ISO-Laufwerke werden mit backup='no'
+# markiert - sie sind entweder anderweitig gesichert (z. B. HDD) oder bewusst
+# nicht dumpbar (z. B. Storj-Nodes).
 # WICHTIG: Der Pull-Modus-Job endet NICHT von selbst, sondern erst per
 # virsh domjobabort (ein Kommando "virsh backup-end" existiert in libvirt
 # nicht). Ohne Abbruch blockiert der aktive Job den naechsten backup-begin.
+
+# Freien TCP-Port fuer den NBD-Export suchen. ss (iproute2) scannt die
+# LISTEN-Ports; ohne ss nimmt python3 einen Kernel-zugewiesenen Port; ohne
+# beides wird der Start-Port mit Warnung benutzt (Kollision -> sichtbarer
+# backup-begin-Fehler). Das Zeitfenster zwischen Scan und libvirt-Bind ist
+# klein; eine Kollision meldet backup-begin und der naechste Lauf scannt neu.
+find_free_port() {
+  p=${NBD_PORT_START:-10809}
+  end=${NBD_PORT_END:-10899}
+  if command -v ss >/dev/null 2>&1; then
+    while [ "$p" -le "$end" ]; do
+      if ! ss -ltn 2>/dev/null | grep -q ":$p "; then
+        printf '%s\n' "$p"
+        return 0
+      fi
+      p=$((p + 1))
+    done
+    return 1
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()' && return 0
+    return 1
+  fi
+  echo "WARN: weder ss noch python3 fuer die Port-Wahl - nehme $p (Kollision moeglich)" >&2
+  printf '%s\n' "$p"
+}
+
 dump_running_vm() {
   d=$1
   xml=$(mktemp "/tmp/homelab-backup-$d.XXXXXX")
   jobxml=$(mktemp "/tmp/homelab-backup-$d-job.XXXXXX")
   scratch_dir="$DUMP_DIR/scratch-$d"
   mkdir -p "$scratch_dir"
+  # QEMU muss hier die Scratch-Datei anlegen koennen (siehe QEMU_USER oben).
+  chown "$QEMU_USER:$QEMU_GROUP" "$scratch_dir" 2>/dev/null ||
+    echo "  WARN: chown $QEMU_USER:$QEMU_GROUP auf $scratch_dir fehlgeschlagen"
+  chmod 700 "$scratch_dir"
 
   disks_raw=$(virsh domblklist "$d" --details)
 
   # Dumpbare Datei-Disks (Exportname = Disk-Target); ISO-Medien und
   # Block-Geraete/Passthrough sind bewusst nicht dabei.
+  # ACHTUNG Spalten von domblklist --details: Type Device Target Source
+  # -> Target = $3, Source = $4. NICHT $2 (das ist Device = "disk"/"cdrom"):
+  # damit hiesse im Backup-XML jeder Disk <disk name="disk"> und
+  # backup-begin wuerde fuer JEDE VM fehlschlagen (Realfall 01/2027).
   targets=$(printf '%s\n' "$disks_raw" | awk '
-    $1 == "file" && $3 != "" && $3 != "-" && $3 !~ /\.iso$/ { print $2 }')
+    $1 == "file" && $4 != "" && $4 != "-" && $4 !~ /\.iso$/ { print $3 }')
   printf '%s\n' "$disks_raw" | awk '
-    $1 != "Type" && $1 != "file" && $2 != "" && $2 != "Target" {
-      print "  skip " $2 " (Block-Geraet/Passthrough/ISO)"
-    }'
+    $1 == "Type" || $3 == "" || $3 == "Target" { next }
+    $1 == "file" && $4 != "" && $4 != "-" && $4 !~ /\.iso$/ { next }
+    { print "  skip " $3 " (Block-Geraet/Passthrough/ISO)" }'
 
   if [ -z "$targets" ]; then
     echo "  keine dumpbaren Datei-Disks fuer $d, ueberspringe"
     rm -f "$xml" "$jobxml"
-    rmdir "$scratch_dir" 2>/dev/null || true
+    rm -rf "$scratch_dir"
     return 0
   fi
 
-  # Backup-XML: Pull-Modus, NBD-Server nur auf localhost; ohne Port-Angabe
-  # waehlt libvirt einen freien Port (ab libvirt 8.10). Nicht gelistete Disks
+  # Backup-XML: Pull-Modus, NBD-Server nur auf localhost. Der Port MUSS
+  # explizit angegeben werden (libvirt 10.0/Ubuntu 24.04: "must specify TCP
+  # port for now") - find_free_port sucht einen freien. Nicht gelistete Disks
   # wuerde libvirt mit Default-Einstellungen ebenfalls sichern wollen ->
   # Block-/ISO-Disks explizit backup='no' setzen.
+  port=$(find_free_port) || {
+    echo "  kein freier NBD-Port im Bereich ${NBD_PORT_START:-10809}-${NBD_PORT_END:-10899} fuer $d"
+    note_failure "nbd-port-$d"
+    rm -f "$xml" "$jobxml"
+    rm -rf "$scratch_dir"
+    return 0
+  }
   {
     echo "<domainbackup mode='pull'>"
-    echo "  <server transport='tcp' name='127.0.0.1'/>"
+    echo "  <server transport='tcp' name='127.0.0.1' port='$port'/>"
     echo "  <disks>"
     printf '%s\n' "$disks_raw" | awk -v scratch="$scratch_dir" '
-      $1 == "Type" || $2 == "" || $2 == "Target" { next }
-      $1 == "file" && $3 != "" && $3 != "-" && $3 !~ /\.iso$/ {
-        printf "    <disk name=\"%s\" type=\"file\"><scratch file=\"%s/%s.scratch\"/></disk>\n", $2, scratch, $2
+      $1 == "Type" || $3 == "" || $3 == "Target" { next }
+      $1 == "file" && $4 != "" && $4 != "-" && $4 !~ /\.iso$/ {
+        printf "    <disk name=\"%s\" type=\"file\"><scratch file=\"%s/%s.scratch\"/></disk>\n", $3, scratch, $3
         next
       }
-      { printf "    <disk name=\"%s\" backup=\"no\"/>\n", $2 }'
+      { printf "    <disk name=\"%s\" backup=\"no\"/>\n", $3 }'
     echo "  </disks>"
     echo "</domainbackup>"
   } > "$xml"
@@ -131,8 +201,14 @@ dump_running_vm() {
   fi
 
   echo "live-dumping running vm: $d"
-  if ! virsh backup-begin "$d" "$xml" >/dev/null 2>&1; then
-    echo "  backup-begin fehlgeschlagen fuer $d, ueberspringe"
+  # stderr von virsh mitschreiben (nach $jobxml, wird gleich ueberschrieben):
+  # ohne die Fehlermeldung ist die Ursache (Rechte, AppArmor, libvirt) im
+  # Journal nicht sichtbar - genau das hat den ersten Realfall undiagnosierbar
+  # gemacht.
+  if ! virsh backup-begin "$d" "$xml" >/dev/null 2>"$jobxml"; then
+    echo "  backup-begin fehlgeschlagen fuer $d:"
+    sed 's/^/    /' "$jobxml"
+    note_failure "live-dump-$d"
     if [ "$frozen" = "yes" ]; then
       virsh domfsthaw "$d" >/dev/null 2>&1 || true
     fi
@@ -146,11 +222,12 @@ dump_running_vm() {
     virsh domfsthaw "$d" >/dev/null 2>&1 || true
   fi
 
-  # Tatsaechlichen NBD-Port aus der Job-Beschreibung lesen (Exportname = Target)
+  # Port aus der Job-Beschreibung gegenlesen (Sanity-Check; Exportname = Target)
   virsh backup-dumpxml "$d" > "$jobxml" 2>/dev/null || true
   port=$(sed -n "s/.*port='\([0-9][0-9]*\)'.*/\1/p" "$jobxml" | head -n 1)
   if [ -z "$port" ]; then
     echo "  kein NBD-Port in backup-dumpxml, breche Job fuer $d ab"
+    note_failure "nbd-port-$d"
     virsh domjobabort "$d" >/dev/null 2>&1 || true
     rm -f "$xml" "$jobxml"
     rm -rf "$scratch_dir"
@@ -170,16 +247,25 @@ dump_running_vm() {
       mv "$DUMP_DIR/${d}-${t}.qcow2.partial" "$DUMP_DIR/${d}-${t}.qcow2"
     else
       echo "  qemu-img convert fehlgeschlagen fuer $t"
+      note_failure "convert-$d-$t"
       rm -f "$DUMP_DIR/${d}-${t}.qcow2.partial"
     fi
   done
 
   # Pull-Modus-Job beenden: Pull-Backups laufen nicht von selbst aus, ohne
   # domjobabort bleibt der Job aktiv und blockiert den naechsten Lauf.
-  virsh domjobabort "$d" >/dev/null 2>&1 ||
+  if ! virsh domjobabort "$d" >/dev/null 2>&1; then
     echo "  domjobabort fehlgeschlagen fuer $d (Job noch aktiv? manuell: virsh domjobabort $d)"
+    note_failure "jobabort-$d"
+  fi
   rm -f "$xml" "$jobxml"
-  rmdir "$scratch_dir" 2>/dev/null || true
+  # Scratch-Verzeichnis INHALTLICH leeren: libvirt/QEMU raemt die Scratch-Datei
+  # beim Job-Abort nicht zuverlaessig weg (Realfall 01/2027: scratch-<vm>/ blieb
+  # nach jedem Lauf liegen). rmdir wuerde nur leere Verzeichnisse entfernen -
+  # die Reste wuerden sich ueber die Naechte summieren und mitgepusht. Nach
+  # domjobabort ist der Job tot, rm -rf ist sicher (auch gegen libvirt-eigene
+  # Reste-Aufraeumung: Datei schon weg -> kein Fehler).
+  rm -rf "$scratch_dir"
 }
 
 if [ "$DUMP_IMAGES" = "yes" ]; then
@@ -192,13 +278,19 @@ if [ "$DUMP_IMAGES" = "yes" ]; then
       echo "dumping images of stopped vm: $d"
       for disk in $(virsh domblklist "$d" --name | grep -v "^-"); do
         [ -f "$disk" ] || continue
-        out="$DUMP_DIR/${d}-$(basename "$disk").qcow2"
+        # basename traegt oft schon .qcow2/.raw - sonst endet der Dump auf
+        # .qcow2.qcow2. Naming wie beim Live-Dump: <domain>-<name>.qcow2.
+        base=$(basename "$disk")
+        base=${base%.qcow2}
+        base=${base%.raw}
+        out="$DUMP_DIR/${d}-${base}.qcow2"
         # Wie beim Live-Dump: .partial + rename, damit kein angerissenes Image
         # als fertiger Dump gesichert wird.
         if qemu-img convert -O qcow2 "$disk" "$out.partial"; then
           mv "$out.partial" "$out"
         else
           echo "  qemu-img convert fehlgeschlagen fuer $disk"
+          note_failure "convert-$d-$base"
           rm -f "$out.partial"
         fi
       done
@@ -210,4 +302,8 @@ if [ "$DUMP_IMAGES" = "yes" ]; then
   done
 fi
 
+if [ -n "$FAILURES" ]; then
+  echo "libvirt export finished WITH FAILURES: $FAILURES"
+  exit 1
+fi
 echo "libvirt export finished"

@@ -262,6 +262,46 @@ sudo mkdir -p /srv/backup-repos/s3 /srv/vps-staging /srv/restore
 mountpoint /mnt/aio-backup /srv/immich /srv/vm-backups /srv/vzdump /opt/paperless /opt/n8n /opt/traefik
 ```
 
+### Reihenfolge über die Hosts
+
+Kurz: **Buckets → KVM-Host → Backup-Host.** Der KVM-Host kommt zuerst, weil er NFS-Server für `CONF_DIR`/`DUMP_DIR` ist und die VM-Exporte liefert, die der Backup-Host mountet. Die Buckets kommen zuerst, weil Object Lock nur **bei der Erstellung** gesetzt werden kann und Objekte ohne `DefaultRetention` ungeschützt bleiben.
+
+**Schritt 0 — Ist-Zustand aufnehmen (auf beiden Hosts).** Beantwortet die zwei Entscheidungen unten, bevor Pfade festgelegt werden:
+
+```bash
+cd /srv/homelab && git fetch origin    # Repo ggf. erst clonen, siehe oben
+git show origin/main:backup/monitoring/host-inventory.sh > /tmp/host-inventory.sh
+sh /tmp/host-inventory.sh | tee /tmp/inventar-$(hostname).txt
+```
+
+**Zwei Entscheidungen vor dem Anlegen der `.env`:**
+
+1. **Wo hängt die Backup-HDD wirklich?** `.env.example` vermischt drei Wurzeln (`/srv/immich`, `/opt/paperless`, `/mnt/aio-backup/nextcloud-aio-borg`). Liegt die HDD z. B. unter `/mnt/hdd`, müssen `IMMICH_DATA`, `AIO_BORG_DIR`, `PAPERLESS_DATA`, `PAPERLESS_EXPORT_DIR`, `N8N_DATA`, `BAUKASTEN_QUEUE_DIR` und `TRAEFIK_CONFIG` auf die echten Pfade. Sonst legt Docker fehlende Bind-Mount-Quellen leer und root-gehörig an, und der Lauf endet mit `<tag>-empty`.
+2. **Liegen Staging und Quellen auf demselben Dateisystem wie `mountpoint="/srv"`?** Davon hängt der Alert `BackupStagingOutgrowsDisk` ab. Liegt `S3_STAGING_DIR` auf einer anderen Platte, muss der `mountpoint` in `monitoring/prometheus-alerts.yml` angepasst werden; das `fs`-Label von `backup_staging_bytes{path,fs}` zeigt in Grafana, wo die Bereiche tatsächlich liegen.
+
+**Schritt 1 — Hetzner-Buckets anlegen und härten** (von einem beliebigen Rechner mit `mc` oder AWS CLI, unabhängig von den Hosts): beide Buckets (`homelab-backups`, `homelab-vps`) mit Object Lock **bei der Erstellung**, `DefaultRetention` COMPLIANCE/30 Tage, Lifecycle-Regel und Smoke-Test mit `--version-id` → Abschnitt „S3-Bucket härten". S3-Key/Secret für `config/rclone.conf` bereitlegen. Die Hetzner Console reicht dafür nicht.
+
+**Schritt 2 — KVM-/libvirt-Host.** Repo wie oben nach `/srv/homelab` clonen, dann:
+
+```bash
+# DUMP_DIR auf EIGENE LV, nicht auf die Backup-HDD: die haengt per Passthrough
+# exklusiv in der Backup-VM, der KVM-Host kann nicht darauf schreiben.
+sudo mkdir -p /srv/vm-backups/libvirt-config /srv/vzdump
+
+# NFS-Exporte fuer die Backup-VM:
+#   /srv/vm-backups  rw  (dorthin schreibt auch der Ansible-Export der Backup-VM
+#                         per delegate_to: localhost, Unterordner ansible/)
+#   /srv/vzdump      ro  (Backup-VM liest die Image-Dumps nur)
+```
+
+Danach `homelab-vm-dump.{service,timer}` installieren (Pfad-`sed` und `Environment="DOMAINS=…"` an die echten VM-Namen anpassen), den Job **einmal manuell starten** und prüfen, dass `/srv/vm-backups/libvirt-config/*.xml` samt `lvm/` entstehen und — bei `DUMP_IMAGES=yes` — `/srv/vzdump/*.qcow2` **ohne** `*.partial`- oder `scratch-*`-Reste. Zum Schluss den `qcow2-metrics`-Cron eintragen (alle 15 min).
+
+**Schritt 3 — Backup-Host.** Repo nach `/srv/homelab` clonen, NFS-Mounts einhängen und in `/etc/fstab` absichern (sonst sind die Quellen nach einem Reboot leer), dann die acht Schritte im Abschnitt „Setup auf dem Backup-Host". Den **ersten Backup-Lauf manuell** in `tmux`/`screen` fahren, nicht per Timer: `TimeoutStartSec=7h` gilt auch für `systemctl start`, und der GDrive-Erstlauf kann wegen der Tagesquota mehrere Nächte brauchen.
+
+**Strato-VPS:** dort ist nichts zu installieren (Pull-Modell). Nur `authorized_keys` mit `restrict`/`from=` für den Backup-Host einrichten (`ssh/README.md`); auf dem VPS liegen keine Backup-Credentials.
+
+**nextcloud-VM:** ebenfalls nichts vom Repo — nur die AIO-Borg-Uhrzeit so setzen, dass der Lauf vor 02:00 fertig ist.
+
 ### Setup auf dem Backup-Host
 
 ```bash

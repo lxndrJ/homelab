@@ -2,9 +2,14 @@
 # Read-only Host-Inventar fuer den Pfad- und Deploy-Abgleich des Backup-Stacks.
 #
 # Gibt ausschliesslich Namen, Groessen, Mounts, Rechte und Metrikwerte aus.
-# Es werden NIE Dateiinhalte gelesen und nie Secret-Werte ausgegeben: die
-# echte .env wird nur fuer eine Whitelist von Pfad-/Schalter-Variablen
-# ausgelesen (Keys, Token, Passwoerter, SSH-Inhalte bleiben unberuehrt).
+# Es werden nie Secret-Werte ausgegeben: die echte .env wird nur fuer eine
+# Whitelist von Pfad-/Schalter-Variablen ausgelesen (Keys, Token, Passwoerter,
+# SSH-Inhalte bleiben unberuehrt). Unit-Dateien werden mit dem Repo-Stand
+# verglichen (byte-identisch nach Repo-Pfad-Substitution?) und Drop-ins nach
+# ueberschriebenen VARIABLENNAMEN durchsucht - beides nur als Befund
+# (OK/ABWEICHEND/Variablenliste), nie als Dateiausgabe: ein Drop-in ist der
+# einzige Ort, an dem ein altes Environment=DUMP_IMAGES=yes die Unit
+# aushebeln koennte, und genau das soll hier sichtbar werden.
 #
 # Auf jedem beteiligten Host ausfuehren (Docker-/Backup-Host und KVM-Host):
 #   cd /srv/homelab && git fetch origin
@@ -21,6 +26,9 @@ ENV_FILE="$REPO/backup/.env"
 # (dasselbe, das die Units ueber PROM_TEXTFILE_DIR benutzen). Beide Kandidaten
 # werden unten ohnehin geprueft; TEXTFILE_DIR=... ueberschreibt bei Bedarf.
 TEXTFILE_DIR=${TEXTFILE_DIR:-/var/lib/prometheus/node-exporter}
+# SYSTEMD_DIR: Override fuer Sandbox-Tests (wie in den install-Skripten) -
+# read-only, Default unveraendert.
+SYSTEMD_DIR=${SYSTEMD_DIR:-/etc/systemd/system}
 
 have() { command -v "$1" >/dev/null 2>&1; }
 sec() { printf '\n===== %s =====\n' "$*"; }
@@ -250,17 +258,111 @@ else
   echo "RESTORE_TMP_DIR nicht gesetzt (Default /tmp im Container)"
 fi
 
+sec "Zeit, Zeitzone und NTP (Timing-Kette)"
+# OnCalendar= wird in der SYSTEM-Zeitzone ausgewertet, und die Kette laeuft
+# ueber zwei Hosts: KVM-Host 00:30 Config-Export / 02:00 Push (am 1. dazu
+# 18:00 Image-Dump und 21:00 Push), Backup-Host 03:00 backup.sh.
+# Unterschiedliche Zeitzonen verschieben die Reihenfolge UNBEMERKT - bei
+# einer Stunde Offset startet backup.sh, waehrend der Push noch laeuft, und
+# der Guard vm-dump-laeuft ueberspringt den Tag 'vms'. Dazu vergleichen die
+# Frische-Pruefungen (vm-push-stale, vm-dump-laeuft) mtimes, die per rsync -a
+# vom KVM-Host kommen: NTP muss auf BEIDEN Hosts synchron sein.
+TZ_NAME=""
+if have timedatectl; then
+  TZ_NAME=$(timedatectl show -p Timezone --value 2>/dev/null)
+fi
+if [ -z "$TZ_NAME" ] && [ -r /etc/timezone ]; then
+  TZ_NAME=$(tr -d '[:space:]' < /etc/timezone)
+fi
+if [ -z "$TZ_NAME" ] && [ -e /etc/localtime ]; then
+  TZ_NAME=$(readlink /etc/localtime 2>/dev/null)
+  TZ_NAME=${TZ_NAME##*/zoneinfo/}
+fi
+printf 'Zeitzone:   %s\n' "${TZ_NAME:-(unbekannt - /etc/localtime fehlt?)}"
+printf 'lokal:      %s\n' "$(date '+%Y-%m-%d %H:%M:%S %Z %z' 2>/dev/null)"
+printf 'UTC:        %s\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null)"
+if have timedatectl; then
+  printf 'NTP sync:   %s\n' "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)"
+fi
+if [ -z "$TZ_NAME" ] || [ "$TZ_NAME" = UTC ]; then
+  printf 'Hinweis:    System steht auf UTC - OnCalendar= feuert dann in UTC. In\n'
+  printf '            Ordnung, solange BEIDE Hosts so stehen: diesen Abschnitt auf\n'
+  printf '            KVM-Host UND Backup-Host vergleichen.\n'
+else
+  printf 'Hinweis:    OnCalendar= feuert in %s - dieselbe Zeitzone muss auf BEIDEN\n' "$TZ_NAME"
+  printf '            Hosts eingestellt sein (diesen Abschnitt dort vergleichen).\n'
+fi
+if have systemctl; then
+  echo "--- naechste Laeufe der homelab-Timer in UTC (TZ-unabhaengig vergleichbar) ---"
+  for t in "$SYSTEMD_DIR"/homelab-*.timer; do
+    [ -f "$t" ] || continue
+    n=$(basename "$t")
+    utc=$(systemctl show "$n" -p NextElapseUSCUtc --value 2>/dev/null)
+    printf '%-40s %s\n' "$n" "${utc:-n/a (nicht geladen/enabled?)}"
+  done
+fi
+
 sec "systemd: Units und Timer"
 if have systemctl; then
   systemctl list-unit-files 'homelab-*' --no-pager 2>/dev/null
   echo "--- naechste Laeufe ---"
   systemctl list-timers 'homelab-*' --all --no-pager 2>/dev/null
   echo "--- installierte Units: Pfade, Timeouts, Container-Namen ---"
-  for u in /etc/systemd/system/homelab-*.service; do
+  for u in "$SYSTEMD_DIR"/homelab-*.service; do
     [ -e "$u" ] || continue
     printf '\n-- %s\n' "$u"
     grep -E '^(WorkingDirectory|TimeoutStartSec|ExecStart|ExecStopPost|ExecStartPre|After)=' "$u" 2>/dev/null
   done
+  echo "--- Abgleich installierte Units/Timer gegen das Repo ---"
+  # Das Install-Skript ersetzt beim Kopieren nur den Repo-Pfad
+  # (/srv/homelab -> $REPO), alles andere muss byte-identisch sein. Eine
+  # Abweichung heisst: alte Unit auf dem Host. Realfall 01/2027: der Host
+  # dumpete weiter JEDE Nacht Images, weil homelab-vm-dump-images.* fehlte und
+  # in der alten homelab-vm-dump.service noch DUMP_IMAGES=yes stand.
+  # Dateiinhalte werden hier NICHT ausgegeben, nur OK/ABWEICHEND/nicht
+  # installiert - "nicht installiert" ist auf dem jeweils anderen Host normal
+  # (KVM-Host: vm-*; Backup-Host: backup-*/vps/ansible).
+  if have git && [ -d "$REPO/.git" ]; then
+    printf 'Repo-Stand: %s (%s)\n' \
+      "$(git -C "$REPO" rev-parse --short HEAD 2>/dev/null)" \
+      "$(git -C "$REPO" rev-parse --abbrev-ref HEAD 2>/dev/null)"
+    ahead=$(git -C "$REPO" rev-list --count HEAD..origin/main 2>/dev/null)
+    if [ -n "$ahead" ] && [ "$ahead" != 0 ]; then
+      printf 'ACHTUNG:    origin/main ist %s Commit(s) voraus - erst git pull, sonst\n' "$ahead"
+      printf '            vergleicht dieser Abgleich gegen einen veralteten Stand.\n'
+    fi
+  else
+    printf 'Repo-Stand: unbekannt (kein git oder %s/.git fehlt)\n' "$REPO"
+  fi
+  for q in "$REPO"/backup/systemd/*.service "$REPO"/backup/systemd/*.timer \
+           "$REPO"/ansible/systemd/*.service "$REPO"/ansible/systemd/*.timer; do
+    [ -f "$q" ] || continue
+    n=$(basename "$q")
+    i="$SYSTEMD_DIR/$n"
+    if [ ! -f "$i" ]; then
+      printf '%-42s nicht installiert\n' "$n"
+    elif sed "s|/srv/homelab|$REPO|g" "$q" | diff -q - "$i" >/dev/null 2>&1; then
+      printf '%-42s OK (identisch mit Repo)\n' "$n"
+    else
+      printf '%-42s ABWEICHEND -> git pull + install-Skript erneut\n' "$n"
+    fi
+  done
+  echo "--- Drop-ins (bewusste Overrides, kein Abweichungs-Fund) ---"
+  # Nur die Dateinamen und die UEBERSCHRIEBENEN VARIABLENNAMEN, keine Werte:
+  # ein Drop-in ist der einzige Ort, an dem z. B. ein altes DUMP_IMAGES=yes
+  # die Unit aushebeln kann (Environment= im Drop-in gewinnt gegen die Unit).
+  FOUND_DROPIN=0
+  for d in "$SYSTEMD_DIR"/homelab-*.service.d "$SYSTEMD_DIR"/homelab-*.timer.d; do
+    [ -d "$d" ] || continue
+    for f in "$d"/*.conf; do
+      [ -f "$f" ] || continue
+      FOUND_DROPIN=1
+      vars=$(grep -h '^Environment=' "$f" 2>/dev/null |
+             sed 's/^Environment=//; s/^"//; s/=.*//' | tr '\n' ' ')
+      printf '%s\n   Variablen: %s\n' "$f" "${vars:-(keine Environment-Zeilen)}"
+    done
+  done
+  [ "$FOUND_DROPIN" = 1 ] || echo "(keine Drop-ins installiert)"
   echo "--- fehlgeschlagene Units ---"
   systemctl --failed --no-pager 2>/dev/null | head -20
 else
@@ -323,7 +425,7 @@ echo "--- Abgleich: wohin schreiben die homelab-Units? ---"
 # Die Units schreiben nach $PROM_TEXTFILE_DIR (Environment= in der Unit, per
 # Drop-in ueberschreibbar). Weicht das vom node_exporter-Verzeichnis ab, sind
 # ALLE Frische-Metriken unsichtbar und die *NeverRan-Alerts feuern dauerhaft.
-unit_dirs=$(grep -h '^Environment=PROM_TEXTFILE_DIR=' /etc/systemd/system/homelab-*.service 2>/dev/null |
+unit_dirs=$(grep -h '^Environment=PROM_TEXTFILE_DIR=' "$SYSTEMD_DIR"/homelab-*.service 2>/dev/null |
   sed 's|^Environment=PROM_TEXTFILE_DIR=||' | sort -u)
 printf '%s\n' "${unit_dirs:-(keine installierten homelab-Units gefunden - Default waere /var/lib/prometheus/node-exporter)}"
 for d in $unit_dirs; do

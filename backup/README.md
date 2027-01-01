@@ -461,7 +461,7 @@ mountpoint /mnt/aio-backup /srv/immich /srv/vm-backups /srv/vzdump /opt/paperles
 
 ### Reihenfolge über die Hosts
 
-Kurz: **Buckets → KVM-Host → Backup-Host.** Der KVM-Host kommt zuerst, weil er NFS-Server für `CONF_DIR`/`DUMP_DIR` ist und die VM-Exporte liefert, die der Backup-Host mountet. Die Buckets kommen zuerst, weil Object Lock nur **bei der Erstellung** gesetzt werden kann und Objekte ohne `DefaultRetention` ungeschützt bleiben.
+Kurz: **Buckets → KVM-Host → Backup-Host.** Der KVM-Host kommt zuerst, weil er die VM-Exporte liefert (Configs + Dumps) und sie per `vm-push.sh` (rsync/SSH) auf den Backup-Host schiebt — der Push braucht den `vmpush`-User und das Zielverzeichnis dort, aber die Units/Timer lassen sich unabhängig davon installieren. Die Buckets kommen zuerst, weil Object Lock nur **bei der Erstellung** gesetzt werden kann und Objekte ohne `DefaultRetention` ungeschützt bleiben.
 
 **Schritt 0 — Ist-Zustand aufnehmen (auf beiden Hosts).** Beantwortet die zwei Entscheidungen unten, bevor Pfade festgelegt werden:
 
@@ -717,7 +717,7 @@ docker compose run --rm backup /scripts/restore-check.sh
 
 ### Host-Inventar / Pfad-Abgleich
 
-`monitoring/host-inventory.sh` ist ein Read-only-Audit für Setup, Umzug und Fehlersuche. Es vergleicht die Pfade aus der echten `.env` mit dem, was auf dem Host tatsächlich existiert, und prüft: Dateisysteme/Mounts (inkl. NFS), Werkzeuge (`flock`, `du`, `findmnt`, `timeout`, `mc`/`aws`, `docker`), installierte Units mit `WorkingDirectory`/`TimeoutStartSec`/`--name`/`ExecStopPost`, Timer-Zeiten und fehlgeschlagene Units, Inhalt des textfile-Collectors, Cron-Einträge mit Backup-Bezug, Waisen-Container (`homelab-*`) sowie die Strukturannahmen der Skripte — Borg-Layout (`config` + `data/`), Immich-Dumps in `backups/`, `ansible/` und `libvirt-config/` unter `VM_CONFIG_DIR`, keine `scratch-*`/`*.partial`-Reste im Dump-Verzeichnis, initialisiertes Staging-Repo, `RESTORE_TMP_DIR`, sowie LVM (`vgs`/`lvs` inkl. ungemounteter LVs).
+`monitoring/host-inventory.sh` ist ein Read-only-Audit für Setup, Umzug und Fehlersuche. Es vergleicht die Pfade aus der echten `.env` mit dem, was auf dem Host tatsächlich existiert, und prüft: **Zeit/Zeitzone/NTP** (die `OnCalendar=`-Zeiten der Kette gelten in der System-Zeitzone — beide Hosts müssen gleich stehen, sonst verschiebt sich die Reihenfolge unbemerkt) plus die nächsten Timer-Läufe in UTC, Dateisysteme/Mounts, Werkzeuge (`flock`, `du`, `findmnt`, `timeout`, `mc`/`aws`, `docker`), installierte Units mit `WorkingDirectory`/`TimeoutStartSec`/`--name`/`ExecStopPost`, **Abgleich jeder installierten Unit/jedes Timers gegen den Repo-Stand** (byte-identisch nach Repo-Pfad-Substitution? → `OK`/`ABWEICHEND`/`nicht installiert`, plus `git`-Warnung, wenn `origin/main` voraus ist) und die **Drop-ins mit ihren überschriebenen Variablennamen** (ein `Environment=DUMP_IMAGES=yes` im Drop-in gewinnt gegen die Unit und hebt sie still aus), Timer-Zeiten und fehlgeschlagene Units, Inhalt des textfile-Collectors, Cron-Einträge mit Backup-Bezug, Waisen-Container (`homelab-*`) sowie die Strukturannahmen der Skripte — Borg-Layout (`config` + `data/`), Immich-Dumps in `backups/`, `ansible/` und `libvirt-config/` unter `VM_CONFIG_DIR`, keine `scratch-*`/`*.partial`-Reste im Dump-Verzeichnis, initialisiertes Staging-Repo, `RESTORE_TMP_DIR`, sowie LVM (`vgs`/`lvs` inkl. ungemounteter LVs).
 
 ```bash
 # Auf dem Docker-/Backup-Host UND auf dem KVM-Host ausführen:
@@ -727,7 +727,7 @@ sh /tmp/host-inventory.sh | tee /tmp/inventar-$(hostname).txt
 # Repo liegt woanders:  REPO=/pfad/zum/homelab sh /tmp/host-inventory.sh
 ```
 
-Das Skript liest **keine Dateiinhalte** und gibt keine Secret-Werte aus: die `.env` wird nur für eine Whitelist von Pfad-/Schalter-Variablen ausgewertet (Keys, Token, Passwörter werden nicht berührt), von `rclone.conf`/`restic-password`/SSH-Keys/`inventory.ini` werden nur Existenz und Rechte angezeigt. Hostnamen und interne IPs tauchen in den Abschnitten Mounts, `lsblk`, `virsh` und Cron auf — vor dem Weitergeben ggf. schwärzen.
+Das Skript gibt **keine Secret-Werte** aus: die `.env` wird nur für eine Whitelist von Pfad-/Schalter-Variablen ausgewertet (Keys, Token, Passwörter werden nicht berührt), von `rclone.conf`/`restic-password`/SSH-Keys/`inventory.ini` werden nur Existenz und Rechte angezeigt. Unit-Dateien werden mit dem Repo verglichen und Drop-ins nach Variablennamen durchsucht — ausgegeben wird davon aber nur der Befund (`OK`/`ABWEICHEND`/Variablenliste), nie der Dateiinhalt. Hostnamen und interne IPs tauchen in den Abschnitten Mounts, `lsblk`, `virsh` und Cron auf — vor dem Weitergeben ggf. schwärzen. Für Sandbox-Tests ohne root akzeptiert das Skript `SYSTEMD_DIR=` und `TEXTFILE_DIR=` (read-only, Defaults unverändert).
 
 
 

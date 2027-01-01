@@ -21,4 +21,10 @@ TimeoutStartSec=8h
 # nur den Compose-Client, nicht den Container in der dockerd-Cgroup).
 ExecStart=/usr/bin/flock /run/lock/homelab-restic.lock /usr/bin/docker compose run --rm --name homelab-backup-check-run backup /scripts/check.sh
 ExecStopPost=/bin/sh -c '/usr/bin/docker rm -f homelab-backup-check-run >/dev/null 2>&1 || true'
-ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "backup_check_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-backup-check.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-backup-check.prom'
+# Metrik-Ziel: node_exporter-textfile-Collector. Ueberschreibbar per Drop-in
+# (systemctl edit <unit> -> [Service] Environment=PROM_TEXTFILE_DIR=/var/lib/prometheus/node-exporter),
+# falls node_exporter aus dem Distro-Paket kommt (Ubuntu: prometheus-node-exporter mit
+# Default /var/lib/prometheus/node-exporter). Stimmt das Verzeichnis nicht, sind alle
+# Frische-Metriken unsichtbar und die NeverRan-Alerts feuern dauerhaft.
+Environment=PROM_TEXTFILE_DIR=/var/lib/node_exporter/textfile
+ExecStartPost=/bin/sh -c 'mkdir -p "$PROM_TEXTFILE_DIR" && printf "backup_check_last_success_timestamp_seconds %s\n" "$(date +%%s)" > "$PROM_TEXTFILE_DIR/homelab-backup-check.prom" && chmod 644 "$PROM_TEXTFILE_DIR/homelab-backup-check.prom"'

@@ -17,4 +17,10 @@ ExecStart=/usr/bin/docker compose run --rm --name homelab-vps-backup-run backup 
 ExecStopPost=/bin/sh -c '/usr/bin/docker rm -f homelab-vps-backup-run >/dev/null 2>&1 || true'
 # Backup-Frische als Prometheus-Metrik (node_exporter textfile collector) -
 # ohne sie faellt ein still fehlgeschlagener VPS-Pull nicht auf.
-ExecStartPost=/bin/sh -c 'mkdir -p /var/lib/node_exporter/textfile && printf "vps_backup_last_success_timestamp_seconds %s\n" "$(date +%%s)" > /var/lib/node_exporter/textfile/homelab-vps-backup.prom && chmod 644 /var/lib/node_exporter/textfile/homelab-vps-backup.prom'
+# Metrik-Ziel: node_exporter-textfile-Collector. Ueberschreibbar per Drop-in
+# (systemctl edit <unit> -> [Service] Environment=PROM_TEXTFILE_DIR=/var/lib/prometheus/node-exporter),
+# falls node_exporter aus dem Distro-Paket kommt (Ubuntu: prometheus-node-exporter mit
+# Default /var/lib/prometheus/node-exporter). Stimmt das Verzeichnis nicht, sind alle
+# Frische-Metriken unsichtbar und die NeverRan-Alerts feuern dauerhaft.
+Environment=PROM_TEXTFILE_DIR=/var/lib/node_exporter/textfile
+ExecStartPost=/bin/sh -c 'mkdir -p "$PROM_TEXTFILE_DIR" && printf "vps_backup_last_success_timestamp_seconds %s\n" "$(date +%%s)" > "$PROM_TEXTFILE_DIR/homelab-vps-backup.prom" && chmod 644 "$PROM_TEXTFILE_DIR/homelab-vps-backup.prom"'

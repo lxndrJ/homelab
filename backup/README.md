@@ -705,26 +705,47 @@ Für das **Hetzner-Bucket** gibt es keine API-Metrik; Verbrauch manuell prüfen 
 ### Einrichtung
 
 ```bash
-# node_exporter mit textfile collector:
-#   --collector.textfile.directory=/var/lib/node_exporter/textfile
+# node_exporter mit textfile collector. ZWEI Varianten mit UNTERSCHIEDLICHEM
+# Verzeichnis - das ist die häufigste Ursache für unsichtbare Metriken:
+#   a) upstream-Binary/Container: --collector.textfile.directory=/var/lib/node_exporter/textfile
+#   b) Ubuntu/Debian-Paket prometheus-node-exporter: Default /var/lib/prometheus/node-exporter
+# Welches gilt, zeigt monitoring/host-inventory.sh (Abschnitt „node_exporter und
+# textfile collector"), oder:
+#   grep -ri textfile /etc/default/prometheus-node-exporter /etc/systemd/system/ 2>/dev/null
 sudo mkdir -p /var/lib/node_exporter/textfile
+
+# Die Units schreiben nach $PROM_TEXTFILE_DIR (Environment= in der Unit, Default
+# /var/lib/node_exporter/textfile). Weicht dein node_exporter ab, genügt EIN
+# Drop-in pro Unit statt die Units zu editieren:
+for u in homelab-backup homelab-backup-check homelab-backup-maintenance \
+         homelab-backup-restore-check homelab-vps-backup; do
+  sudo mkdir -p "/etc/systemd/system/$u.service.d"
+  printf '[Service]\nEnvironment=PROM_TEXTFILE_DIR=/var/lib/prometheus/node-exporter\n' |
+    sudo tee "/etc/systemd/system/$u.service.d/textfile-dir.conf" >/dev/null
+done
+sudo systemctl daemon-reload
+# Auf dem KVM-Host dasselbe für homelab-vm-dump.service, für den Ansible-Export
+# homelab-ansible-export.service. Die Crons bekommen OUT_DIR= mit (siehe unten).
+#
+# Stimmt das Verzeichnis nicht, sieht Prometheus die Serien nie: BackupNeverRan,
+# VmDumpNeverRan & Co. feuern dauerhaft, obwohl die Backups laufen.
 
 # Overlay-Metriken per Cron (KVM-Host):
 # /etc/cron.d/qcow2-metrics
-# */15 * * * * root /srv/homelab/backup/monitoring/qcow2-metrics.sh >> /var/log/qcow2-metrics.log 2>&1
+# */15 * * * * root OUT_DIR=/var/lib/node_exporter/textfile /srv/homelab/backup/monitoring/qcow2-metrics.sh >> /var/log/qcow2-metrics.log 2>&1
 
 # Staging-Metriken per Cron (Docker-Host, wo die .env des Stacks liegt):
 # /etc/cron.d/homelab-staging-metrics
-# 6-stuendlich statt stuendlich: der Trend-Alert rechnet mit einem 14-Tage-
-# Fenster (predict_linear), dafuer reichen 4 Punkte pro Tag - und du -sb weckt
-# die Backup-HDD nicht jede Stunde.
-# 0 */6 * * * root /srv/homelab/backup/monitoring/staging-metrics.sh >> /var/log/staging-metrics.log 2>&1
+# 6-stündlich statt stündlich: der Trend-Alert rechnet mit einem 14-Tage-Fenster
+# (predict_linear), dafür reichen 4 Punkte pro Tag — und du -sb weckt die
+# Backup-HDD nicht jede Stunde.
+# 0 */6 * * * root OUT_DIR=/var/lib/node_exporter/textfile /srv/homelab/backup/monitoring/staging-metrics.sh >> /var/log/staging-metrics.log 2>&1
 
 # Alert-Regeln in Prometheus einbinden:
 #   rule_files: ["/etc/prometheus/rules/homelab-backup.yml"]
 ```
 
-Host-Pool-Platz (`/srv`) überwacht der normale node_exporter (`node_filesystem_avail_bytes`), inkl. `predict_linear`-Regel für "Platte in X Tagen voll" — die deckt `/srv/backup-repos` mit ab, solange das Staging auf demselben Dateisystem liegt. Die Ursache (welcher Bereich wächst) zeigt `backup_staging_bytes{path}`.
+Plattenplatz überwacht der normale node_exporter (`node_filesystem_avail_bytes`): auf dem KVM-Host `/var/lib/libvirt/images` und `/srv/vzdump` (`HostPoolFillingUp`/`HostPoolCritical`), auf dem Backup-Host `/mnt/hdd` (`BackupStagingOutgrowsDisk`, zusätzlich zum 14-Tage-Trend von `backup_staging_bytes{path,fs}`).
 
 ## Restore
 

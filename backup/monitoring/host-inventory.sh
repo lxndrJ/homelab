@@ -90,7 +90,7 @@ else
 fi
 
 sec "Werkzeuge"
-for t in flock docker du findmnt df timeout rclone restic mc aws borg qemu-img virsh ansible-playbook node_exporter git; do
+for t in flock docker du findmnt df timeout rclone restic mc aws borg qemu-img virsh ansible-playbook git; do
   # Formatstring darf nicht mit '-' beginnen: dash (auf Ubuntu /bin/sh) lehnt
   # 'printf -- ...' ab ("Illegal option -"), BusyBox ash nicht. Deshalb das
   # Minus als Argument uebergeben statt ins Format zu schreiben.
@@ -231,16 +231,68 @@ else
   echo "(kein systemctl - Container?)"
 fi
 
-sec "node_exporter textfile collector"
-pfad TEXTFILE_DIR "$TEXTFILE_DIR"
-if [ -d "$TEXTFILE_DIR" ]; then
-  ls -l "$TEXTFILE_DIR" 2>/dev/null
-  echo "--- Metriknamen und Werte (keine Secrets) ---"
-  grep -h -v '^#' "$TEXTFILE_DIR"/*.prom 2>/dev/null | head -40
+sec "node_exporter und textfile collector"
+# node_exporter heisst je nach Installationsweg anders: upstream-Binary
+# "node_exporter", Distro-Paket "prometheus-node-exporter" (Ubuntu/Debian,
+# Binary /usr/bin/prometheus-node-exporter), oder Container. Ein blosser
+# "command -v node_exporter"-Check gibt deshalb falsch "nicht installiert".
+for b in node_exporter prometheus-node-exporter; do
+  if have "$b"; then
+    printf '%-7s Binary im PATH: %s\n' "OK" "$(command -v "$b")"
+  else
+    # Formatstring nie mit '-' beginnen (dash: "Illegal option -")
+    printf '%-7s Binary nicht im PATH: %s\n' "-" "$b"
+  fi
+done
+[ -x /usr/local/bin/node_exporter ] && printf 'OK     /usr/local/bin/node_exporter vorhanden\n'
+if have systemctl; then
+  printf 'Units:  %s\n' "$(systemctl list-unit-files 'node_exporter*' 'prometheus-node-exporter*' --no-pager 2>/dev/null | grep -E 'node.exporter' | tr '\n' '|')"
+  printf 'aktiv:  %s\n' "$(systemctl is-active prometheus-node-exporter node_exporter 2>/dev/null | tr '\n' ' ')"
 fi
-if have pgrep; then
-  printf 'node_exporter: %s\n' "$(pgrep -a node_exporter 2>/dev/null | head -2)"
+if have docker && docker ps >/dev/null 2>&1; then
+  c=$(docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null | grep -i 'node.exporter')
+  [ -n "$c" ] && printf 'Container: %s (textfile-Dir muss dann ein Mount sein!)\n' "$c"
 fi
+if have ss; then
+  out=$(ss -ltnp 2>/dev/null | grep ':9100' | head -2)
+  if [ -n "$out" ]; then printf 'Port 9100: hoert\n%s\n' "$out"; else printf 'Port 9100: nichts\n'; fi
+fi
+
+echo "--- wirksames textfile-Verzeichnis (Konfiguration) ---"
+if [ -r /etc/default/prometheus-node-exporter ]; then
+  printf '/etc/default/prometheus-node-exporter:\n'
+  grep -i 'textfile\|ARGS' /etc/default/prometheus-node-exporter 2>/dev/null | head -3
+fi
+have systemctl && systemctl cat prometheus-node-exporter node_exporter 2>/dev/null |
+  grep -i 'textfile' | head -3
+have ps && ps ax 2>/dev/null | grep -o 'collector\.textfile\.directory=[^ ]*' | head -2
+
+echo "--- Kandidaten-Verzeichnisse und ihr Inhalt ---"
+seen_dirs=""
+for d in "$TEXTFILE_DIR" /var/lib/node_exporter/textfile /var/lib/prometheus/node-exporter; do
+  # Duplikate ueberspringen (TEXTFILE_DIR ist oft gleich dem ersten Kandidaten);
+  # die festen Pfade enthalten keine Leerzeichen, deshalb reicht der Vergleich.
+  case " $seen_dirs " in *" $d "*) continue ;; esac
+  seen_dirs="$seen_dirs $d"
+  if [ -d "$d" ]; then
+    printf '%-7s %s (%s Eintraege)\n' "OK" "$d" "$(ls -A "$d" 2>/dev/null | wc -l | tr -d ' ')"
+    ls -l "$d" 2>/dev/null | head -12
+    grep -h -v '^#' "$d"/*.prom 2>/dev/null | head -20
+  else
+    printf '%-7s %s\n' "FEHLT" "$d"
+  fi
+done
+
+echo "--- Abgleich: wohin schreiben die homelab-Units? ---"
+# Die Units schreiben nach $PROM_TEXTFILE_DIR (Environment= in der Unit, per
+# Drop-in ueberschreibbar). Weicht das vom node_exporter-Verzeichnis ab, sind
+# ALLE Frische-Metriken unsichtbar und die *NeverRan-Alerts feuern dauerhaft.
+unit_dirs=$(grep -h '^Environment=PROM_TEXTFILE_DIR=' /etc/systemd/system/homelab-*.service 2>/dev/null |
+  sed 's|^Environment=PROM_TEXTFILE_DIR=||' | sort -u)
+printf '%s\n' "${unit_dirs:-(keine installierten homelab-Units gefunden - Default waere /var/lib/node_exporter/textfile)}"
+for d in $unit_dirs; do
+  [ -d "$d" ] || printf 'WARN   Unit-Ziel %s existiert nicht (node_exporter liest dort nichts)\n' "$d"
+done
 
 sec "Cron"
 if [ -d /etc/cron.d ]; then

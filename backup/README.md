@@ -254,6 +254,22 @@ docker compose run --rm backup /scripts/restore-check.sh
 
 `prune.sh` räumt **nur das GDrive-Repo** auf (bei `BACKUP_TARGET_GDRIVE=no` wird es still übersprungen). Auf den Object-Lock-Buckets wird nicht gepruned oder gelöscht; dort gilt die serverseitige Retention.
 
+### Host-Inventar / Pfad-Abgleich
+
+`monitoring/host-inventory.sh` ist ein Read-only-Audit für Setup, Umzug und Fehlersuche. Es vergleicht die Pfade aus der echten `.env` mit dem, was auf dem Host tatsächlich existiert, und prüft: Dateisysteme/Mounts (inkl. NFS), Werkzeuge (`flock`, `du`, `findmnt`, `timeout`, `mc`/`aws`, `docker`), installierte Units mit `WorkingDirectory`/`TimeoutStartSec`/`--name`/`ExecStopPost`, Timer-Zeiten und fehlgeschlagene Units, Inhalt des textfile-Collectors, Cron-Einträge mit Backup-Bezug, Waisen-Container (`homelab-*`) sowie die Strukturannahmen der Skripte — Borg-Layout (`config` + `data/`), Immich-Dumps in `backups/`, `ansible/` und `libvirt-config/` unter `VM_CONFIG_DIR`, keine `scratch-*`/`*.partial`-Reste im Dump-Verzeichnis, initialisiertes Staging-Repo, `RESTORE_TMP_DIR`.
+
+```bash
+# Auf dem Docker-/Backup-Host UND auf dem KVM-Host ausführen:
+cd /srv/homelab && git fetch origin
+git show origin/main:backup/monitoring/host-inventory.sh > /tmp/host-inventory.sh
+sh /tmp/host-inventory.sh | tee /tmp/inventar-$(hostname).txt
+# Repo liegt woanders:  REPO=/pfad/zum/homelab sh /tmp/host-inventory.sh
+```
+
+Das Skript liest **keine Dateiinhalte** und gibt keine Secret-Werte aus: die `.env` wird nur für eine Whitelist von Pfad-/Schalter-Variablen ausgewertet (Keys, Token, Passwörter werden nicht berührt), von `rclone.conf`/`restic-password`/SSH-Keys/`inventory.ini` werden nur Existenz und Rechte angezeigt. Hostnamen und interne IPs tauchen in den Abschnitten Mounts, `lsblk`, `virsh` und Cron auf — vor dem Weitergeben ggf. schwärzen.
+
+
+
 ### Fehlerverhalten eines Laufs
 
 Einzelne Ziele sind voneinander entkoppelt: Schlägt ein Ziel fehl (z. B. GDrive-Token abgelaufen, eine kritische Quelle fehlt, der S3-Copy bricht ab, das AIO-Borg-Repo fehlt oder ist gelockt, der Immich-DB-Dump-Job oder der Paperless-Export-Cron ist still ausgefallen und die Frische-Checks schlagen an), **werden die übrigen Ziele trotzdem gesichert**. Der Lauf endet danach mit Exit 1 und loggt `backup finished WITH FAILURES: <ziele>`. Konsequenz: `homelab-backup.service` gilt als fehlgeschlagen, die Frische-Metrik wird nicht geschrieben und `BackupTooOld` meldet sich — aber das S3-Offsite-Backup fällt nicht wegen eines GDrive-Problems aus.

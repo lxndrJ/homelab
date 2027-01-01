@@ -15,7 +15,7 @@ Details.
 `-n` = Dry-Run (zeigt alles, ändert nichts), `-e` = Timer enablen. Sie legen
 Verzeichnisse an, kopieren Units/Timer (Repo-Pfad ≠ `/srv/homelab` wird beim
 Kopieren ersetzt), schreiben Env-Overrides als Drop-in `10-install.conf` und
-installieren die Crons. **Secrets, `.env` und SSH-Keys fassen sie nie an**
+installieren die Crons. Env-Overrides werden in den Drop-in **gemerged** — erneute Läufe (z. B. nur mit `-e`) behalten frühere Overrides wie `PUSH_TARGET`. **Secrets, `.env` und SSH-Keys fassen sie nie an**
 (`.env` wird nur gelesen; `PUSH_PUBKEY` wird als Env übergeben). Timer werden
 ohne `-e` bewusst **nicht** enabled — die Erstläufe sind manuell (unten).
 
@@ -90,7 +90,9 @@ sudo ssh -i /root/.ssh/id_ed25519_vmpush vmpush@10.99.20.78 true
 sudo systemctl start homelab-vm-dump.service
 journalctl -u homelab-vm-dump.service -f
 du -sh /srv/vzdump && ls -lh /srv/vzdump
-#   -> S notieren! Faustregel Spiegel-Modus: 2S muss auf die LV passen (466G).
+#   -> S notieren! Gemessen 01/2027: S=281G -> Spiegel (2S=562G) passt NICHT
+#      in 466G: PURGE_AFTER_PUSH=yes setzen (sudo PURGE_AFTER_PUSH=yes sh
+#      backup/install/kvm-host.sh) oder lvextend -r -L +250G (README "Groessenregel").
 #      Keine *.partial/scratch-* Reste; 4 Dumps + libvirt-config-Export.
 
 # Erster Push (flock serialisiert, falls der Dump noch laeuft):

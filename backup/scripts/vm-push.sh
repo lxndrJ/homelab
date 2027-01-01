@@ -54,6 +54,11 @@ SSH_OPTS="-i $SSH_KEY -o UserKnownHostsFile=$KNOWN_HOSTS -o StrictHostKeyCheckin
 # zu warten; --inplace bewusst NICHT, damit rsync Temporaer-Dateien schreibt
 # und atomar umbenennt - ein gleichzeitig lesender Backup-Lauf sieht deshalb
 # nie eine halbe Datei.
+# --exclude: Scratch-/Partial-Artefakte gehoeren nicht auf den Backup-Host
+# (gleiche Liste wie config/excludes/vms.txt fuer restic). Sie waeren sonst
+# toter Ballast auf der HDD; liegengebliebene *.partial eines abgebrochenen
+# Dumps sind keine fertigen Images. Achtung: --delete loescht ausgeschlossene
+# Dateien im Ziel NICHT mit - Altlasten dort einmalig manuell entfernen.
 # --delete NUR im Spiegel-Modus (PURGE_AFTER_PUSH=no): die Quelle ist ein
 # dauerhafter Bestand, das Ziel soll ihm exakt folgen. Im Purge-Modus ist die
 # Quelle dagegen eine Warteschlange, die nach jedem Push geleert wird: schlaegt
@@ -62,7 +67,7 @@ SSH_OPTS="-i $SSH_KEY -o UserKnownHostsFile=$KNOWN_HOSTS -o StrictHostKeyCheckin
 # Ohne --delete wird das Ziel zur Union "letzter guter Stand pro VM"; verwaiste
 # Dumps geloeschter/umbenannter VMs raeumt man gelegentlich manuell auf
 # (backup/README.md, "Fehlerbilder").
-RSYNC_OPTS="-a --partial --timeout=600 --info=stats1"
+RSYNC_OPTS="-a --partial --timeout=600 --info=stats1 --exclude=*.partial --exclude=*.scratch --exclude=scratch-*"
 if [ "$PURGE_AFTER_PUSH" != "yes" ]; then
   RSYNC_OPTS="$RSYNC_OPTS --delete"
 fi

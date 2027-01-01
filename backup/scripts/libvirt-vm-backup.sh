@@ -160,7 +160,7 @@ dump_running_vm() {
   if [ -z "$targets" ]; then
     echo "  keine dumpbaren Datei-Disks fuer $d, ueberspringe"
     rm -f "$xml" "$jobxml"
-    rmdir "$scratch_dir" 2>/dev/null || true
+    rm -rf "$scratch_dir"
     return 0
   fi
 
@@ -259,7 +259,13 @@ dump_running_vm() {
     note_failure "jobabort-$d"
   fi
   rm -f "$xml" "$jobxml"
-  rmdir "$scratch_dir" 2>/dev/null || true
+  # Scratch-Verzeichnis INHALTLICH leeren: libvirt/QEMU raemt die Scratch-Datei
+  # beim Job-Abort nicht zuverlaessig weg (Realfall 01/2027: scratch-<vm>/ blieb
+  # nach jedem Lauf liegen). rmdir wuerde nur leere Verzeichnisse entfernen -
+  # die Reste wuerden sich ueber die Naechte summieren und mitgepusht. Nach
+  # domjobabort ist der Job tot, rm -rf ist sicher (auch gegen libvirt-eigene
+  # Reste-Aufraeumung: Datei schon weg -> kein Fehler).
+  rm -rf "$scratch_dir"
 }
 
 if [ "$DUMP_IMAGES" = "yes" ]; then

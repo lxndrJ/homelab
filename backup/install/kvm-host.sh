@@ -16,6 +16,8 @@
 #            PROM_TEXTFILE_DIR
 #   vm-push: CONF_DIR DUMP_DIR PUSH_TARGET PUSH_CONF_DEST PUSH_DUMP_DEST
 #            PUSH_DUMPS PURGE_AFTER_PUSH SSH_KEY KNOWN_HOSTS PROM_TEXTFILE_DIR
+# Env-Overrides werden in den Drop-in GEMERGT: erneute Laeufe (z. B. nur
+# mit -e) behalten fruehere Overrides; ohne Env bleibt er unangetastet.
 # Ohne -e werden die Timer NICHT enabled: der erste Lauf ist manuell
 # (README/SETUP.md - Erstlauf beobachten, S messen, dann erst Timer).
 #
@@ -33,6 +35,10 @@ usage() {
   printf 'Env-Overrides: siehe Kopfkommentar (PUSH_TARGET, PURGE_AFTER_PUSH, ...)\n'
 }
 
+# SYSTEMD_DIR/CRON_DIR: Override fuer Tests/Alternate-Roots. Mit explizitem
+# Override ist kein root noetig (Sandbox); im Normalfall beide unveraendert.
+SYSTEMD_DIR=${SYSTEMD_DIR:-/etc/systemd/system}
+CRON_DIR=${CRON_DIR:-/etc/cron.d}
 DRY=0
 ENABLE=0
 while getopts "neh" OPT; do
@@ -56,7 +62,8 @@ put_file() { # pfad inhalt [modus]
   fi
 }
 
-[ "$DRY" = 1 ] || [ "$(id -u)" = 0 ] || die "als root ausfuehren (sudo sh $0 ...)"
+[ "$DRY" = 1 ] || [ "$(id -u)" = 0 ] || [ "$SYSTEMD_DIR" != /etc/systemd/system ] ||
+  die "als root ausfuehren (sudo sh $0 ...)"
 
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SELF_DIR/../.." && pwd)
@@ -119,8 +126,8 @@ install_unit() { # quelle ziel
   fi
 }
 for U in homelab-vm-dump homelab-vm-push; do
-  install_unit "$REPO_ROOT/backup/systemd/$U.service" "/etc/systemd/system/$U.service"
-  install_unit "$REPO_ROOT/backup/systemd/$U.timer" "/etc/systemd/system/$U.timer"
+  install_unit "$REPO_ROOT/backup/systemd/$U.service" "$SYSTEMD_DIR/$U.service"
+  install_unit "$REPO_ROOT/backup/systemd/$U.timer" "$SYSTEMD_DIR/$U.timer"
 done
 
 # --- Drop-ins aus Env-Overrides --------------------------------------------
@@ -136,27 +143,60 @@ env_lines() { # var-namen... -> "Environment=VAR=WERT"-Zeilen
   printf '%s' "$OUT"
 }
 manage_dropin() { # unit inhalt
-  F="/etc/systemd/system/$1.d/10-install.conf"
-  if [ -n "$2" ]; then
-    run mkdir -p "/etc/systemd/system/$1.d"
-    put_file "$F" "[Service]
-$2"
-  elif [ -e "$F" ]; then
-    # Nur die eigene Datei verwalten; manuelle Drop-ins (override.conf) bleiben.
-    run rm -f "$F"
+  # MERGE-Semantik: Variablen, die bei DIESEM Lauf gesetzt wurden (also im
+  # Inhalt stehen), ersetzen ihre alten Zeilen; alle anderen bestehenden
+  # Zeilen bleiben erhalten. Ohne Overrides bleibt der Drop-in UNVERAENDERT -
+  # ein erneuter Lauf (z. B. nur mit -e) darf fruehere Overrides wie
+  # PUSH_TARGET nicht loeschen. Entfernen nur manuell (systemctl edit bzw.
+  # rm). Manuelle override.conf bleibt sowieso unangetastet.
+  D="$SYSTEMD_DIR/$1.d"
+  F="$D/10-install.conf"
+  [ -n "$2" ] || return 0
+  MERGED=""
+  APPEND=""
+  if [ -f "$F" ]; then
+    # Reihenfolge erhalten: bestehende Zeilen werden bei erneut gesetzter
+    # Variable in-place ersetzt, sonst unveraendert uebernommen. Pipelines
+    # nur zur Ausgabe-Erzeugung (keine Variablen-Aenderung ausserhalb noetig).
+    MERGED=$(grep '^Environment=' "$F" | while read -r L; do
+      V=${L#Environment=}; V=${V%%=*}
+      NL=$(printf '%s\n' "$2" | grep "^Environment=$V=" | head -n 1)
+      if [ -n "$NL" ]; then printf '%s\n' "$NL"; else printf '%s\n' "$L"; fi
+    done)
+    # Variablen, die es noch nicht gab, hinten anhaengen
+    APPEND=$(printf '%s\n' "$2" | while read -r L; do
+      [ -n "$L" ] || continue
+      V=${L#Environment=}; V=${V%%=*}
+      grep -q "^Environment=$V=" "$F" || printf '%s\n' "$L"
+    done)
+  else
+    MERGED=$2
   fi
+  CONTENT="[Service]
+$MERGED"
+  if [ -n "$APPEND" ]; then
+    CONTENT="$CONTENT
+$APPEND"
+  fi
+  # Byte-stabil: ohne Aenderung nicht schreiben (kein mtime-Churn)
+  if [ -f "$F" ] && [ "$(cat "$F")" = "$CONTENT" ]; then
+    return 0
+  fi
+  run mkdir -p "$D"
+  put_file "$F" "$CONTENT"
 }
-manage_dropin homelab-vm-dump.service \
-  "$(env_lines CONF_DIR DUMP_DIR DOMAINS DUMP_IMAGES LIVE_BACKUP FREEZE PROM_TEXTFILE_DIR)"
-manage_dropin homelab-vm-push.service \
-  "$(env_lines CONF_DIR DUMP_DIR PUSH_TARGET PUSH_CONF_DEST PUSH_DUMP_DEST PUSH_DUMPS PURGE_AFTER_PUSH SSH_KEY KNOWN_HOSTS PROM_TEXTFILE_DIR)"
+DUMP_VARS="CONF_DIR DUMP_DIR DOMAINS DUMP_IMAGES LIVE_BACKUP FREEZE PROM_TEXTFILE_DIR"
+PUSH_VARS="CONF_DIR DUMP_DIR PUSH_TARGET PUSH_CONF_DEST PUSH_DUMP_DEST PUSH_DUMPS PURGE_AFTER_PUSH SSH_KEY KNOWN_HOSTS PROM_TEXTFILE_DIR"
+# env_lines $VARS absichtlich unquoted: Word-Splitting der Namensliste
+manage_dropin homelab-vm-dump.service "$(env_lines $DUMP_VARS)"
+manage_dropin homelab-vm-push.service "$(env_lines $PUSH_VARS)"
 
 # --- Cron: qcow2/Overlay-Metriken (alle 15 min) ------------------------------
 CRON_ENV=""
 if [ -n "${PROM_TEXTFILE_DIR:-}" ]; then
   CRON_ENV="OUT_DIR=$PROM_TEXTFILE_DIR "
 fi
-put_file /etc/cron.d/qcow2-metrics \
+put_file "$CRON_DIR/qcow2-metrics" \
 "# Homelab qcow2/Overlay-Metriken - installiert von backup/install/kvm-host.sh
 */15 * * * * root ${CRON_ENV}$REPO_ROOT/backup/monitoring/qcow2-metrics.sh >> /var/log/qcow2-metrics.log 2>&1"
 

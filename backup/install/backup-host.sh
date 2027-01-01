@@ -23,6 +23,8 @@
 #                      (ohne: Cron-Vorlage wird nur ausgegeben)
 #   PROM_TEXTFILE_DIR  Override fuer alle Units (Drop-in) + OUT_DIR der Crons
 #
+# Env-Overrides werden in den Drop-in GEMERGT: erneute Laeufe (z. B. nur
+# mit -e) behalten fruehere Overrides; ohne Env bleibt er unangetastet.
 # Ohne -e werden die Timer NICHT enabled: Erstlauf manuell (SETUP.md -
 # Buckets/Secrets/init.sh muessen vorher stehen, GDrive-Erstlauf per tmux).
 # Repo-Pfad: Units hardcoden /srv/homelab; liegt das Repo woanders, wird der
@@ -40,6 +42,10 @@ usage() {
   printf '     PROM_TEXTFILE_DIR (Details: Kopfkommentar)\n'
 }
 
+# SYSTEMD_DIR/CRON_DIR: Override fuer Tests/Alternate-Roots. Mit explizitem
+# Override ist kein root noetig (Sandbox); im Normalfall beide unveraendert.
+SYSTEMD_DIR=${SYSTEMD_DIR:-/etc/systemd/system}
+CRON_DIR=${CRON_DIR:-/etc/cron.d}
 DRY=0
 ENABLE=0
 while getopts "neh" OPT; do
@@ -63,7 +69,8 @@ put_file() { # pfad inhalt [modus]
   fi
 }
 
-[ "$DRY" = 1 ] || [ "$(id -u)" = 0 ] || die "als root ausfuehren (sudo sh $0 ...)"
+[ "$DRY" = 1 ] || [ "$(id -u)" = 0 ] || [ "$SYSTEMD_DIR" != /etc/systemd/system ] ||
+  die "als root ausfuehren (sudo sh $0 ...)"
 
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SELF_DIR/../.." && pwd)
@@ -190,26 +197,58 @@ env_lines() { # var-namen... -> "Environment=VAR=WERT"-Zeilen
   printf '%s' "$OUT"
 }
 manage_dropin() { # unit inhalt
-  F="/etc/systemd/system/$1.d/10-install.conf"
-  if [ -n "$2" ]; then
-    run mkdir -p "/etc/systemd/system/$1.d"
-    put_file "$F" "[Service]
-$2"
-  elif [ -e "$F" ]; then
-    # Nur die eigene Datei verwalten; manuelle Drop-ins (override.conf) bleiben.
-    run rm -f "$F"
+  # MERGE-Semantik: Variablen, die bei DIESEM Lauf gesetzt wurden (also im
+  # Inhalt stehen), ersetzen ihre alten Zeilen; alle anderen bestehenden
+  # Zeilen bleiben erhalten. Ohne Overrides bleibt der Drop-in UNVERAENDERT -
+  # ein erneuter Lauf (z. B. nur mit -e) darf fruehere Overrides wie
+  # PUSH_TARGET nicht loeschen. Entfernen nur manuell (systemctl edit bzw.
+  # rm). Manuelle override.conf bleibt sowieso unangetastet.
+  D="$SYSTEMD_DIR/$1.d"
+  F="$D/10-install.conf"
+  [ -n "$2" ] || return 0
+  MERGED=""
+  APPEND=""
+  if [ -f "$F" ]; then
+    # Reihenfolge erhalten: bestehende Zeilen werden bei erneut gesetzter
+    # Variable in-place ersetzt, sonst unveraendert uebernommen. Pipelines
+    # nur zur Ausgabe-Erzeugung (keine Variablen-Aenderung ausserhalb noetig).
+    MERGED=$(grep '^Environment=' "$F" | while read -r L; do
+      V=${L#Environment=}; V=${V%%=*}
+      NL=$(printf '%s\n' "$2" | grep "^Environment=$V=" | head -n 1)
+      if [ -n "$NL" ]; then printf '%s\n' "$NL"; else printf '%s\n' "$L"; fi
+    done)
+    # Variablen, die es noch nicht gab, hinten anhaengen
+    APPEND=$(printf '%s\n' "$2" | while read -r L; do
+      [ -n "$L" ] || continue
+      V=${L#Environment=}; V=${V%%=*}
+      grep -q "^Environment=$V=" "$F" || printf '%s\n' "$L"
+    done)
+  else
+    MERGED=$2
   fi
+  CONTENT="[Service]
+$MERGED"
+  if [ -n "$APPEND" ]; then
+    CONTENT="$CONTENT
+$APPEND"
+  fi
+  # Byte-stabil: ohne Aenderung nicht schreiben (kein mtime-Churn)
+  if [ -f "$F" ] && [ "$(cat "$F")" = "$CONTENT" ]; then
+    return 0
+  fi
+  run mkdir -p "$D"
+  put_file "$F" "$CONTENT"
 }
 for U in homelab-backup homelab-backup-check homelab-backup-maintenance \
          homelab-backup-restore-check homelab-vps-backup; do
-  install_unit "$REPO_ROOT/backup/systemd/$U.service" "/etc/systemd/system/$U.service"
-  install_unit "$REPO_ROOT/backup/systemd/$U.timer" "/etc/systemd/system/$U.timer"
+  install_unit "$REPO_ROOT/backup/systemd/$U.service" "$SYSTEMD_DIR/$U.service"
+  install_unit "$REPO_ROOT/backup/systemd/$U.timer" "$SYSTEMD_DIR/$U.timer"
   manage_dropin "$U.service" "$(env_lines PROM_TEXTFILE_DIR)"
 done
 install_unit "$REPO_ROOT/ansible/systemd/homelab-ansible-export.service" \
-  "/etc/systemd/system/homelab-ansible-export.service"
+  "$SYSTEMD_DIR/homelab-ansible-export.service"
 install_unit "$REPO_ROOT/ansible/systemd/homelab-ansible-export.timer" \
-  "/etc/systemd/system/homelab-ansible-export.timer"
+  "$SYSTEMD_DIR/homelab-ansible-export.timer"
 manage_dropin homelab-ansible-export.service "$(env_lines PROM_TEXTFILE_DIR)"
 
 # --- Crons ---------------------------------------------------------------------
@@ -217,11 +256,11 @@ CRON_ENV=""
 if [ -n "${PROM_TEXTFILE_DIR:-}" ]; then
   CRON_ENV="OUT_DIR=$PROM_TEXTFILE_DIR "
 fi
-put_file /etc/cron.d/homelab-staging-metrics \
+put_file "$CRON_DIR/homelab-staging-metrics" \
 "# Homelab Staging-Wachstum (alle 6 h) - installiert von backup/install/backup-host.sh
 0 */6 * * * root ${CRON_ENV}$REPO_ROOT/backup/monitoring/staging-metrics.sh >> /var/log/staging-metrics.log 2>&1"
 if [ -n "${PAPERLESS_CONTAINER:-}" ]; then
-  put_file /etc/cron.d/paperless-export \
+  put_file "$CRON_DIR/paperless-export" \
 "# Paperless document_exporter (01:00, vor dem Backup-Lauf) - backup/install/backup-host.sh
 0 1 * * * root docker exec $PAPERLESS_CONTAINER document_exporter -d -f /export >> /var/log/paperless-export.log 2>&1"
 else

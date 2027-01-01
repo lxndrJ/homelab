@@ -733,6 +733,19 @@ sudo systemctl daemon-reload
 # Stimmt das Verzeichnis nicht, sieht Prometheus die Serien nie: BackupNeverRan,
 # VmDumpNeverRan & Co. feuern dauerhaft, obwohl die Backups laufen.
 
+# Sichtbarkeit pruefen - lokal am Host, ohne Prometheus/Grafana:
+#   curl -s localhost:9100/metrics | grep -c 'backup_last_success_timestamp_seconds'
+#   curl -s localhost:9100/metrics | grep 'homelab\|backup_staging' | head
+# Und die Mountpoints, die die Alert-Regeln brauchen (muss je >= 1 liefern):
+#   curl -s localhost:9100/metrics | grep -c 'node_filesystem_avail_bytes{.*mountpoint="/mnt/hdd"'                 # Backup-Host
+#   curl -s localhost:9100/metrics | grep -c 'node_filesystem_avail_bytes{.*mountpoint="/var/lib/libvirt/images"'   # KVM-Host
+#   curl -s localhost:9100/metrics | grep -c 'node_filesystem_avail_bytes{.*mountpoint="/srv/vzdump"'               # KVM-Host
+# Kommt 0, filtert node_exporter den Mount weg: ARGS in
+# /etc/default/prometheus-node-exporter auf --collector.filesystem.mount-points-exclude
+# pruefen. Der auf nextcloud gesetzte Wert schliesst ^/(dev|proc|run|sys|media|var/lib/docker/.+)
+# aus - /mnt/hdd, /srv/vzdump und /var/lib/libvirt/images werden davon NICHT erfasst,
+# die Alert-Regeln bekommen also Daten.
+
 # Overlay-Metriken per Cron (KVM-Host):
 # /etc/cron.d/qcow2-metrics
 # */15 * * * * root /srv/homelab/backup/monitoring/qcow2-metrics.sh >> /var/log/qcow2-metrics.log 2>&1

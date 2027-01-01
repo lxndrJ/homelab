@@ -1,23 +1,28 @@
 {
-  "Rules": [
-    {
-      "ID": "homelab-noncurrent-after-object-lock",
-      "Status": "Enabled",
-      "Prefix": "",
-      "NoncurrentVersionExpiration": {
-        "NoncurrentDays": 35
-      },
-      "AbortIncompleteMultipartUpload": {
-        "DaysAfterInitiation": 7
-      }
-    },
-    {
-      "ID": "homelab-expired-delete-markers",
-      "Status": "Enabled",
-      "Prefix": "",
-      "Expiration": {
-        "ExpiredObjectDeleteMarker": true
-      }
-    }
-  ]
+    "Rules": [
+        {
+            "ID": "abort-incomplete-multipart-7d",
+            "Prefix": "",
+            "Status": "Enabled",
+            "AbortIncompleteMultipartUpload": {
+                "DaysAfterInitiation": 7
+            }
+        },
+        {
+            "Expiration": {
+                "ExpiredObjectDeleteMarker": true
+            },
+            "ID": "cleanup-expired-delete-markers",
+            "Prefix": "",
+            "Status": "Enabled"
+        },
+        {
+            "ID": "expire-noncurrent-35d",
+            "Prefix": "",
+            "Status": "Enabled",
+            "NoncurrentVersionExpiration": {
+                "NoncurrentDays": 35
+            }
+        }
+    ]
 }

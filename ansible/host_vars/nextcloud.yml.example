@@ -1,6 +1,5 @@
-# Beispiel-Host-Var fuer den Backup-Host selbst (Gruppe backup_host,
-# ansible_connection=local). Echte Datei als host_vars/nextcloud.yml anlegen
-# und NICHT committen (Pfade + ggf. Interna).
+# Host-Var fuer den Backup-Host (Gruppe backup_host, ansible_connection=local).
+# Echte Datei als host_vars/nextcloud.yml anlegen und NICHT committen.
 #
 # Warum diese Gruppe: Auf dem Backup-Host liegen der Stack (/srv/homelab), die
 # Docker-Compose-Projekte der Apps, /etc/fstab mit den NFS-Mounts vom KVM-Host,
@@ -8,29 +7,49 @@
 # Backup-Stacks. Ohne diesen Export waere ausgerechnet der Host nicht im Backup,
 # der alle anderen sichert.
 #
-# Die echten Pfade liefert monitoring/host-inventory.sh auf dem Backup-Host:
-# der Abschnitt "Docker-Bind-Mounts der laufenden Container" zeigt pro Container
-# das compose-dir (Label com.docker.compose.project.working_dir) und die
-# Bind-Mount-Quellen. Genau diese Werte gehoeren hier hinein - die Liste unten
-# ist ein Platzhalter, solange das Inventar nicht gelaufen ist.
-#
-# Ist-Zustand nextcloud (01/2027): AIO-Mastercontainer, Paperless (webserver/
-# sftp/db/broker), Immich (server/ML/redis/postgres), n8n + svg-renderer,
-# Traefik, OpenWebUI.
+# Die Pfade unten stammen aus dem Inventar vom 01/2027
+# (monitoring/host-inventory.sh, Abschnitt "Docker-Bind-Mounts", Zeile
+# "compose-dir" je Container). Nach Aenderungen an den Stacks neu pruefen.
 
 # Docker-Compose-Stapel, die komplett (inkl. .env) exportiert werden.
-# PLATZHALTER - echte Pfade aus dem Inventar uebernehmen:
+# /opt/traefik ist bewusst NICHT dabei: das Verzeichnis ist bereits restic-
+# Quelle (TRAEFIK_CONFIG), und dieser Export liegt als KLARTEXT auf NFS -
+# dort haetten acme.json (Let's-Encrypt-Private-Keys) und
+# secrets/do_auth_token.secret nichts zu suchen.
 compose_dirs:
-  - /opt/traefik/
-  - /opt/immich/
-  - /opt/paperless/
-  - /opt/n8n/
   - /opt/nextcloud-aio/
+  - /opt/paperless/
+  - /opt/immich/
+  - /opt/open-webui/
+  - /opt/n8n/
+  - /opt/searxng/
 
-# Zusaetzliche Config-Pfade. site.yml sammelt bereits /etc/fstab (dort stehen
-# die NFS-Mounts vom KVM-Host), /etc/hosts, network/netplan,
-# /etc/systemd/system (die Backup-Units), /etc/cron.d (paperless-export,
-# staging-metrics) und die Paketliste ein.
+# Ausnahmen fuer die compose_dirs (rsync-Optionen, gelten fuer alle Eintraege).
+# Grundregel: nichts exportieren, das (a) riesig oder im laufenden Betrieb
+# inkonsistent ist, (b) schon verschluesselt per restic gesichert wird oder
+# (c) private Schluessel enthaelt, die laut Entscheidung draussen bleiben.
+compose_rsync_opts:
+  # Immich: live PostgreSQL-Daten + regenerierbare Caches/Modelle. Die DB ist
+  # ueber die Immich-Dumps in immich-library/backups gedeckt.
+  - --exclude=postgres/
+  - --exclude=cache/
+  - --exclude=redis/
+  - --exclude=ml-model-cache/
+  - --exclude=ml-dotcache/
+  # OpenWebUI-DB (Chats/Nutzer) und n8n-Daten sind eigene restic-Quellen
+  # (Tags open-webui bzw. n8n) - hier nur compose.yml/.env mitnehmen.
+  - --exclude=data/
+  - --exclude=n8n-data/
+  - --exclude=tenants/
+  # Paperless-SFTP: Host-Keys und authorized_keys des Scan-Eingangs.
+  # Entscheidung 01/2027: bleiben draussen (regenerierbar, und private Keys
+  # gehoeren nicht in den Klartext-Export auf NFS).
+  - --exclude=sftp-ssh/
+  - --exclude=sftp-keys/
+
+# Zusaetzliche Config-Pfade. site.yml sammelt /etc/fstab (NFS-Mounts!),
+# /etc/hosts, network/netplan, /etc/systemd/system (Backup-Units),
+# /etc/cron.d (paperless-export, staging-metrics) und die Paketliste bereits.
 config_dirs:
   # Eigene CA-Zertifikate - werden von mehreren AIO-Containern nach
   # /usr/local/share/ca-certificates gemountet und sind sonst nirgends gesichert.
@@ -39,5 +58,3 @@ config_dirs:
 # Exporte liegen auf dem KVM-Host (host_vars/kvm-host.yml.example).
 # backup/config/rclone.conf und config/restic-password werden bewusst NICHT
 # exportiert (Secrets) - sie gehoeren in den Passwort-Manager, getrennt vom Repo.
-# OpenWebUI- und SearXNG-Daten laufen als restic-Quellen (Tags open-webui und
-# searxng in backup.sh), nicht ueber den Ansible-Export.

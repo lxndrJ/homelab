@@ -187,6 +187,15 @@ else
       --exclude 'aio-lockfile' --exclude 'lock.*' --create-empty-src-dirs $RCLONE_NET_FLAGS \
       || note_failure aio-borg-copy-gdrive
   fi
+  # Frische des Borg-Repos: AIO schreibt bei jedem Lauf index.N/hints.N/
+  # integrity.N/nonce. Ohne diese Pruefung schiebt der Stack still eine uralte
+  # Kopie auf beide Offsite-Ziele und alles sieht gruen aus - Realbeispiel
+  # 01/2027: letzter AIO-Backup-Stand 13.12., entdeckt erst beim Inventar,
+  # waehrend die taeglichen Copy-Laeufe munter weiterliefen.
+  if ! dir_has_recent_file /data/aio-borg 2; then
+    log "CRITICAL AIO-Borg-Repo ist aelter als 2 Tage - der AIO-Backup laeuft nicht (Port 8080 > Backup & update: Zeitplan, Fehler, Backup-Verzeichnis)"
+    note_failure aio-borg-stale
+  fi
 fi
 
 if [ "$GDRIVE_ENABLED" = "yes" ]; then

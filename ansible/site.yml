@@ -72,6 +72,10 @@
         mode: pull
         src: "{{ item }}"
         dest: "{{ export_dir }}/compose/"
+        # Ausnahmen pro Host (host_vars): Der Export liegt als Klartext auf NFS,
+        # deshalb gehoeren live DB-Daten, Caches, Private Keys und Verzeichnisse,
+        # die bereits verschluesselte restic-Quellen sind, hier nicht hinein.
+        rsync_opts: "{{ compose_rsync_opts | default([]) }}"
       loop: "{{ compose_dirs | default([]) }}"
 
     - name: Zusätzliche Config-Pfade einsammeln

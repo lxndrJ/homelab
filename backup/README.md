@@ -98,18 +98,34 @@ Zwei Hosts, inventarisiert mit `monitoring/host-inventory.sh`:
 
 ### Einrichtung auf `thebigbang` (KVM-Host)
 
+#### Wo die beiden Verzeichnisse liegen — sie sind **nicht** auf derselben Platte
+
+| Verzeichnis | Inhalt | Dateisystem auf `thebigbang` | Begründung |
+|---|---|---|---|
+| `/srv/vm-backups` | `libvirt-config/` (VM-XMLs, `nvram/`, `pools/`, `lvm/`, `etc-libvirt-qemu`) **und** `ansible/` (Config-Export, den `nextcloud` per NFS hineinschreibt) | **einfaches Verzeichnis auf `/`** (`ubuntu-vg-ubuntu-lv`, 212G frei) — kein eigener Mount | nur KB bis wenige GB; eine eigene LV lohnt nicht |
+| `/srv/vzdump` | qcow2-Image-Dumps der VMs, während des Laufs zusätzlich `scratch-<vm>/` | **eigene LV** `data_vg-backup_lv` (500G), ext4, dorthin gemountet | Dumps sind groß. Sie dürfen weder `/` vollschreiben (Root-LV) noch auf die Backup-HDD — die hängt per Passthrough **exklusiv** in `nextcloud`, der KVM-Host kann darauf gar nicht schreiben |
+
+Es werden also **zwei getrennte Dinge** exportiert: ein normales Verzeichnis auf der Root-LV und ein eigener Mount auf der neuen LV. Auf `nextcloud` landen beide wieder unter denselben Pfaden (`/srv/vm-backups`, `/srv/vzdump`) und im Container als `/data/vm-config` bzw. `/data/vms`.
+
+**Platzplanung `/srv/vzdump`:** 500G für die Images von `nextcloud-ubuntu24.04`, `monitor-ubuntu24.04`, `gpu-ubuntu24.04`, `storj` (gedumpt wird nur, was als Datei angebunden ist — durchgereichte Blockgeräte/Partitionen überspringt `libvirt-vm-backup.sh`; `storj` hat seine 14.6T-Platten also **nicht** im Dump). Vor dem ersten Lauf die virtuellen Größen prüfen (`virsh domblklist <vm> --details`) und bei Platzmangel `DUMP_IMAGES=no` setzen oder `DOMAINS` kürzen. `HostPoolFillingUp`/`HostPoolCritical` überwachen `/srv/vzdump` ab dann mit.
+
+**Optionale Variante — beide auf einer LV:** wer `/srv/vm-backups` nicht auf der Root-LV haben will, mountet die LV nach `/srv/backup` und nutzt `/srv/backup/vm-backups` + `/srv/backup/vzdump`. Dann müssen **vier** Stellen mitziehen: `CONF_DIR`/`DUMP_DIR` in `homelab-vm-dump.service`, `VM_CONFIG_DIR`/`VM_BACKUP_DIR` in `backup/.env` auf `nextcloud`, die `/etc/exports`-Zeilen hier und die NFS-Mounts in `/etc/fstab` auf `nextcloud`. Default bleibt die Variante oben (weniger Umstellung, ein Export weniger).
+
 ```bash
 # 1. Dump-LV aktivieren und als /srv/vzdump mounten (data_vg-backup_lv, 500G,
 #    war ungenutzt; mkfs nur beim ERSTEN Mal - loescht alles auf der LV!)
 sudo lvchange -ay data_vg/backup_lv
 sudo mkfs.ext4 /dev/data_vg/backup_lv
+# /srv/vm-backups bleibt ein normales Verzeichnis auf / (siehe Tabelle oben)
 sudo mkdir -p /srv/vzdump /srv/vm-backups/libvirt-config
 echo '/dev/data_vg/backup_lv /srv/vzdump ext4 defaults,nofail 0 2' | sudo tee -a /etc/fstab
-sudo mount -a && df -h /srv/vzdump
+sudo mount -a
+df -h /srv/vzdump /srv/vm-backups     # vzdump = 500G-LV, vm-backups = / (246G)
 
 # 2. NFS-Exporte fuer den Backup-Host (IP von nextcloud einsetzen).
 #    /srv/vm-backups rw: dorthin schreibt auch der Ansible-Export der Backup-VM
-#    (delegate_to: localhost). /srv/vzdump ro: die Backup-VM liest die Dumps nur.
+#    (delegate_to: localhost) - also ein echter Schreibzugriff ueber NFS.
+#    /srv/vzdump ro: die Backup-VM liest die Image-Dumps nur.
 sudo apt install -y nfs-kernel-server
 printf '/srv/vm-backups <IP-NEXTCLOUD>(rw,sync,no_subtree_check)\n/srv/vzdump <IP-NEXTCLOUD>(ro,sync,no_subtree_check)\n' | sudo tee -a /etc/exports
 sudo exportfs -ra && sudo exportfs -v
@@ -131,12 +147,21 @@ sudo mkdir -p /var/lib/prometheus/node-exporter   # Paket-Default; bei upstream-
 ### Einrichtung auf `nextcloud` (App- und Backup-Host)
 
 ```bash
-# 1. NFS-Mounts vom KVM-Host - unbedingt in fstab, sonst sind die Quellen nach
-#    einem Reboot leer und der Lauf endet mit <tag>-empty/vm-dump-laeuft
+# 1. NFS-Mounts vom KVM-Host - ZWEI getrennte Exporte (siehe thebigbang-
+#    Abschnitt): /srv/vm-backups ist dort ein Verzeichnis auf der Root-LV
+#    (Configs, klein), /srv/vzdump die eigene 500G-LV (Image-Dumps, gross).
+#    Unbedingt in fstab, sonst sind die Quellen nach einem Reboot leer und der
+#    Lauf endet mit <tag>-empty bzw. vm-dump-laeuft.
+#    "soft" ist Absicht: bei einem NFS-Ausfall bricht der Lesezugriff mit
+#    EIO ab (-> note_failure, Alert) statt den Backup-Lauf unbegrenzt haengen
+#    zu lassen.
 sudo apt install -y nfs-common ansible util-linux
 sudo mkdir -p /srv/vm-backups /srv/vzdump
 printf '<IP-THEBIGBANG>:/srv/vm-backups /srv/vm-backups nfs rw,soft,timeo=30,_netdev 0 0\n<IP-THEBIGBANG>:/srv/vzdump /srv/vzdump nfs ro,soft,timeo=30,_netdev 0 0\n' | sudo tee -a /etc/fstab
 sudo mount -a && mountpoint /srv/vm-backups /srv/vzdump
+# beide muessen "is a mountpoint" melden; danach Inhalt pruefen:
+#   ls /srv/vm-backups/libvirt-config   (erst nach dem ersten vm-dump-Lauf gefuellt)
+#   ls /srv/vzdump                      (qcow2-Dumps, keine *.partial)
 
 # 2. Staging/Restore auf der HDD (NICHT unter /srv = Root-Partition)
 sudo mkdir -p /mnt/hdd/backup-repos/s3 /mnt/hdd/vps-staging /mnt/hdd/restore/tmp
@@ -772,6 +797,19 @@ sudo systemctl daemon-reload
 #
 # Stimmt das Verzeichnis nicht, sieht Prometheus die Serien nie: BackupNeverRan,
 # VmDumpNeverRan & Co. feuern dauerhaft, obwohl die Backups laufen.
+
+# Sichtbarkeit pruefen - lokal am Host, ohne Prometheus/Grafana:
+#   curl -s localhost:9100/metrics | grep -c 'backup_last_success_timestamp_seconds'
+#   curl -s localhost:9100/metrics | grep 'homelab\|backup_staging' | head
+# Und die Mountpoints, die die Alert-Regeln brauchen (muss je >= 1 liefern):
+#   curl -s localhost:9100/metrics | grep -c 'node_filesystem_avail_bytes{.*mountpoint="/mnt/hdd"'                 # Backup-Host
+#   curl -s localhost:9100/metrics | grep -c 'node_filesystem_avail_bytes{.*mountpoint="/var/lib/libvirt/images"'   # KVM-Host
+#   curl -s localhost:9100/metrics | grep -c 'node_filesystem_avail_bytes{.*mountpoint="/srv/vzdump"'               # KVM-Host
+# Kommt 0, filtert node_exporter den Mount weg: ARGS in
+# /etc/default/prometheus-node-exporter auf --collector.filesystem.mount-points-exclude
+# pruefen. Der auf nextcloud gesetzte Wert schliesst ^/(dev|proc|run|sys|media|var/lib/docker/.+)
+# aus - /mnt/hdd, /srv/vzdump und /var/lib/libvirt/images werden davon NICHT erfasst,
+# die Alert-Regeln bekommen also Daten.
 
 # Overlay-Metriken per Cron (KVM-Host):
 # /etc/cron.d/qcow2-metrics

@@ -5,8 +5,8 @@ Ops-Repo für ein Homelab: POSIX-sh-Skripte, ein Ansible-Playbook, systemd-Units
 ## Drei Ausführungsumgebungen — nicht verwechseln
 
 - **Backup-Container** (Alpine, Basis `restic/restic:0.17.3`): die meisten `backup/scripts/*.sh`. Skripte sind nach `/scripts` bind-gemountet → edits wirken ohne Rebuild. Aufruf: `cd backup && docker compose run --rm backup /scripts/<name>.sh`.
-- **KVM/libvirt-Host**: `backup/scripts/libvirt-vm-backup.sh`, `backup/scripts/create-vm-from-base.sh`, `backup/monitoring/qcow2-metrics.sh` (brauchen `virsh`/`qemu-img` — im Container nicht vorhanden).
-- **Backup-Host (Ansible)**: `ansible/site.yml` sammelt VM-Configs per SSH als root nach `/srv/vm-backups/ansible/<vm>`.
+- **KVM/libvirt-Host = `thebigbang`**: `backup/scripts/libvirt-vm-backup.sh`, `backup/scripts/create-vm-from-base.sh`, `backup/monitoring/qcow2-metrics.sh` (brauchen `virsh`/`qemu-img` — im Container nicht vorhanden). Reale Pfade: `IMAGES_DIR=/var/lib/libvirt/images` (**nicht** `/srv/images`, das existiert nicht), `DUMP_DIR=/srv/vzdump` auf `data_vg-backup_lv` (500G), `CONF_DIR=/srv/vm-backups/libvirt-config`. Domains: `nextcloud-ubuntu24.04 monitor-ubuntu24.04 gpu-ubuntu24.04 storj` (Namen aus `virsh list --all`, nicht ausdenken). Exportiert `/srv/vm-backups` (rw) und `/srv/vzdump` (ro) per NFS an `nextcloud`. Die 3.6T-HDD (Host-`sda`) hängt per Passthrough in `nextcloud` — der KVM-Host kann nicht darauf schreiben.
+- **Backup-Host = `nextcloud`**, zugleich App-Host (AIO, Paperless, Immich, n8n, Traefik, OpenWebUI): dort laufen `docker compose` des Backup-Stacks und `ansible/site.yml` (Config-Export per SSH zu VMs/KVM-Host/Relay, plus Gruppe `backup_host` mit `ansible_connection=local` für den Host selbst). Staging und Restore gehören auf `/mnt/hdd` (3.6T) — `/` hat nur ~44G frei, und das lokale S3-Staging-Repo wächst append-only.
 
 ## Änderungen verifizieren (manuell, da kein CI)
 

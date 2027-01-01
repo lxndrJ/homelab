@@ -71,6 +71,79 @@ flowchart LR
     VPSS -->|"rclone copy, append-only ohne --delete"| S3V
 ```
 
+## Topologie dieses Homelabs (Ist-Zustand 01/2027)
+
+Zwei Hosts, inventarisiert mit `monitoring/host-inventory.sh`:
+
+| Host | Rolle | Platten/Mounts | VMs |
+|---|---|---|---|
+| `thebigbang` | KVM-/libvirt-Host: `vm-dump`, `qcow2-metrics`, NFS-Server | `/` = `ubuntu-vg-ubuntu-lv` 246G (212G frei) · `/var/lib/libvirt/images` = `ubuntu-vg-vm_pool` 738G (382G frei) · `data_vg-backup_lv` 500G → **`/srv/vzdump`** (eingerichtet) · `ubuntu-vg-llm_pool` 500G ungenutzt · `sda` 3.6T **per Passthrough an `nextcloud`** · `sdb`/`sdc`/`sdd` je 14.6T | `nextcloud-ubuntu24.04`, `monitor-ubuntu24.04`, `gpu-ubuntu24.04`, `storj` (running); `fedora`, `lfcs`, `win10` (shut off) |
+| `nextcloud` | App-Host **und** Backup-Host: AIO, Paperless, Immich, n8n, Traefik, OpenWebUI + `docker compose` des Backup-Stacks, Ansible-Export, Staging | `/` = `vda2` 122G (**nur 44G frei** — nichts Großes hierher) · `/mnt/ssd` = `vdb` 738G (= `data_vg-nextcloud_lv`) · `/mnt/hdd` = `vdc1` 3.6T (= Host-`sda`, 2.3T frei) | — |
+
+**Konsequenzen gegenüber den ursprünglichen `.env.example`-Defaults:**
+
+- **Staging und Restore liegen auf `/mnt/hdd`**, nicht unter `/srv` (das ist die Root-Partition mit 44G frei, und das lokale S3-Staging-Repo wächst append-only ohne Prune): `S3_STAGING_DIR=/mnt/hdd/backup-repos/s3`, `VPS_STAGING_DIR=/mnt/hdd/vps-staging`, `RESTORE_DIR=/mnt/hdd/restore`, `RESTORE_TMP_DIR=/restore/tmp` (**Container**-Pfad, liegt auf dem Host unter `RESTORE_DIR`).
+- **Der Backup-Host ist zugleich der App-Host.** Die frühere Annahme „die Backup-HDD hängt exklusiv per Passthrough in einer eigenen Backup-VM" gilt nur halb: Die HDD steckt per Passthrough in `nextcloud` — und dieselbe VM führt die Backups aus. Vorteil: keine NFS-Hops für Immich/AIO/Paperless. Nachteil: App- und Backup-I/O teilen sich die Platte, und ein Ausfall der VM betrifft beides; abgefedert durch die Offsite-Kopien (S3 + GDrive) und den monatlichen `restore-check.sh`.
+- **`DOMAINS`** in `homelab-vm-dump.service`: `nextcloud-ubuntu24.04 monitor-ubuntu24.04 gpu-ubuntu24.04 storj` (Namen aus `virsh list --all`; die gestoppten `fedora`/`lfcs`/`win10` bewusst nicht — gestoppte VMs würden vollständig gedumpt und könnten die 500G-Dump-LV sprengen).
+- **`IMAGES_DIR`** = `/var/lib/libvirt/images` (nicht `/srv/images`, das existiert nicht). Das Overlay-/Golden-Image-Modell wird derzeit nicht genutzt, die VMs haben Voll-Disks in der vm_pool-LV.
+- **Alerts** sind auf die echten Mountpoints gestellt: `HostPoolFillingUp`/`HostPoolCritical` beobachten `/var/lib/libvirt/images` **und** `/srv/vzdump`, `BackupStagingOutgrowsDisk` vergleicht mit `mountpoint="/mnt/hdd"`.
+- **Der Backup-Host sichert sich selbst** über die Ansible-Gruppe `[backup_host]` mit `ansible_connection=local` (`../ansible/README.md`) — sonst wären fstab, Crons, Units und die Compose-Projekte ausgerechnet dort nicht im Backup.
+- **Noch zu installieren:** auf `nextcloud` `node_exporter` (mit `--collector.textfile.directory=/var/lib/node_exporter/textfile`), `ansible`, `nfs-common` und `mc` **oder** AWS CLI (einmalig fürs Bucket-Setup); auf `thebigbang` `node_exporter` und `nfs-kernel-server`. `rclone`/`restic` kommen aus dem Container-Image und gehören **nicht** auf die Hosts.
+- Unabhängig aufgefallen: auf `thebigbang` sind `logrotate.service` und `systemd-networkd-wait-online.service` failed, auf `nextcloud` `openipmi.service` — kein Backup-Bezug, aber ansehen.
+
+### Einrichtung auf `thebigbang` (KVM-Host)
+
+```bash
+# 1. Dump-LV aktivieren und als /srv/vzdump mounten (data_vg-backup_lv, 500G,
+#    war ungenutzt; mkfs nur beim ERSTEN Mal - loescht alles auf der LV!)
+sudo lvchange -ay data_vg/backup_lv
+sudo mkfs.ext4 /dev/data_vg/backup_lv
+sudo mkdir -p /srv/vzdump /srv/vm-backups/libvirt-config
+echo '/dev/data_vg/backup_lv /srv/vzdump ext4 defaults,nofail 0 2' | sudo tee -a /etc/fstab
+sudo mount -a && df -h /srv/vzdump
+
+# 2. NFS-Exporte fuer den Backup-Host (IP von nextcloud einsetzen).
+#    /srv/vm-backups rw: dorthin schreibt auch der Ansible-Export der Backup-VM
+#    (delegate_to: localhost). /srv/vzdump ro: die Backup-VM liest die Dumps nur.
+sudo apt install -y nfs-kernel-server
+printf '/srv/vm-backups <IP-NEXTCLOUD>(rw,sync,no_subtree_check)\n/srv/vzdump <IP-NEXTCLOUD>(ro,sync,no_subtree_check)\n' | sudo tee -a /etc/exports
+sudo exportfs -ra && sudo exportfs -v
+
+# 3. Repo + vm-dump-Units (DOMAINS stimmt bereits, Pfad ggf. per sed anpassen)
+sudo git clone https://github.com/lxndrJ/homelab /srv/homelab
+sudo cp /srv/homelab/backup/systemd/homelab-vm-dump.{service,timer} /etc/systemd/system/
+sudo sed -i 's|/srv/homelab|/srv/homelab|' /etc/systemd/system/homelab-vm-dump.service   # nur bei anderem Pfad
+sudo systemctl daemon-reload && sudo systemctl enable --now homelab-vm-dump.timer
+sudo systemctl start homelab-vm-dump.service     # einmal manuell testen
+ls -l /srv/vm-backups/libvirt-config /srv/vzdump # XMLs, pools/, nvram/, lvm/ + qcow2 ohne *.partial
+
+# 4. node_exporter mit textfile collector + qcow2-metrics-Cron
+sudo mkdir -p /var/lib/node_exporter/textfile
+# /etc/cron.d/qcow2-metrics:
+# */15 * * * * root /srv/homelab/backup/monitoring/qcow2-metrics.sh >> /var/log/qcow2-metrics.log 2>&1
+```
+
+### Einrichtung auf `nextcloud` (App- und Backup-Host)
+
+```bash
+# 1. NFS-Mounts vom KVM-Host - unbedingt in fstab, sonst sind die Quellen nach
+#    einem Reboot leer und der Lauf endet mit <tag>-empty/vm-dump-laeuft
+sudo apt install -y nfs-common ansible util-linux
+sudo mkdir -p /srv/vm-backups /srv/vzdump
+printf '<IP-THEBIGBANG>:/srv/vm-backups /srv/vm-backups nfs rw,soft,timeo=30,_netdev 0 0\n<IP-THEBIGBANG>:/srv/vzdump /srv/vzdump nfs ro,soft,timeo=30,_netdev 0 0\n' | sudo tee -a /etc/fstab
+sudo mount -a && mountpoint /srv/vm-backups /srv/vzdump
+
+# 2. Staging/Restore auf der HDD (NICHT unter /srv = Root-Partition)
+sudo mkdir -p /mnt/hdd/backup-repos/s3 /mnt/hdd/vps-staging /mnt/hdd/restore/tmp
+
+# 3. node_exporter mit textfile collector, mc ODER aws cli fuer das Bucket-Setup
+sudo mkdir -p /var/lib/node_exporter/textfile
+
+# 4. Repo + .env + Secrets, dann weiter mit "Setup auf dem Backup-Host"
+```
+
+Danach die `.env` aus `.env.example` ableiten und die **echten Quellpfade** einsetzen (`IMMICH_DATA`, `AIO_BORG_DIR`, `PAPERLESS_DATA`, `PAPERLESS_EXPORT_DIR`, `N8N_DATA`, `BAUKASTEN_QUEUE_DIR`, `TRAEFIK_CONFIG`) — sie stehen im Inventar-Abschnitt „Docker-Bind-Mounts der laufenden Container"; die Defaultwerte aus `.env.example` (`/srv/immich`, `/opt/paperless`, …) sind nur Platzhalter.
+
 ## Voraussetzungen
 
 - Docker + Docker Compose auf dem Host
@@ -109,7 +182,7 @@ sudo sed -i 's|/srv/homelab|/DEIN/PFAD/homelab|' /etc/systemd/system/homelab-*.s
 | **nextcloud-VM** | nichts | AIO-Borg-Backup schreibt auf die HDD; Uhrzeit so wählen, dass der Lauf **vor 02:00 fertig** ist |
 | **Strato-VPS** | nichts (Pull-Modell!) | nur `authorized_keys` mit `restrict`/`from=` für den Backup-Host, siehe `ssh/README.md` — dort liegen **keine** Backup-Credentials |
 
-**Topologie-Falle:** Die Backup-HDD hängt exklusiv per Passthrough in der Backup-VM, der KVM-Host kann nicht direkt darauf schreiben. `DUMP_DIR` liegt deshalb auf einer **eigenen LV des KVM-Hosts** (nicht auf der Backup-HDD) und wird zusammen mit `CONF_DIR` per NFS in die Backup-VM geholt. Der Ansible-Export läuft auf der Backup-VM und schreibt per `delegate_to: localhost` in dasselbe `/srv/vm-backups/ansible` — also in den NFS-Mount. Beide Exporte landen damit in einem Verzeichnisbaum, den `backup.sh` als `/data/vm-config` sichert (getrennte Unterordner `ansible/` und `libvirt-config/`, kein Überschreiben).
+**Topologie-Falle:** Die Backup-HDD hängt exklusiv per Passthrough in der VM `nextcloud` (Host-`sda` → dort `/mnt/hdd`), der KVM-Host `thebigbang` kann nicht direkt darauf schreiben. `DUMP_DIR` liegt deshalb auf einer **eigenen LV des KVM-Hosts** (`data_vg-backup_lv` → `/srv/vzdump`, nicht auf der Backup-HDD) und wird zusammen mit `CONF_DIR` per NFS in die Backup-VM geholt. Der Ansible-Export läuft auf der Backup-VM und schreibt per `delegate_to: localhost` in dasselbe `/srv/vm-backups/ansible` — also in den NFS-Mount. Beide Exporte landen damit in einem Verzeichnisbaum, den `backup.sh` als `/data/vm-config` sichert (getrennte Unterordner `ansible/` und `libvirt-config/`, kein Überschreiben). Ist-Zustand, Platten und die Einrichtungsbefehle beider Hosts: Abschnitt „Topologie dieses Homelabs".
 
 **Host-Verzeichnisse vor dem ersten `docker compose`-Aufruf anlegen bzw. mounten.** Fehlende Bind-Mount-Quellen legt Docker selbst an — leer und root-gehörig. Das sieht aus wie eine vorhandene Quelle und endet seit dem `<tag>-empty`-Guard als fehlgeschlagener Lauf (besser als still, aber vermeidbar):
 

@@ -68,7 +68,44 @@ Vorlage whitelistet genau das. Auf dem Relay ist become Pflicht
 (`/etc/wireguard` ist root-only). `known_hosts` im ansible-Verzeichnis
 aktuell halten (`ssh-keyscan`, siehe ansible/README.md).
 
-## 3. Detektion (Wazuh läuft bereits auf der monitor-VM)
+## 3. VM-Push-Key (KVM-Host → Backup-Host)
+
+`vm-push.sh` läuft auf dem KVM-Host (`thebigbang`) und schiebt VM-Configs + Image-Dumps per `rsync` auf den Backup-Host (`nextcloud`) — **Push statt NFS-Pull**, damit der internet-exponierte App-Host keinen `rw`+`no_root_squash`-Zugriff auf den Hypervisor braucht (Begründung: `../README.md`, „VM-Daten auf den Backup-Host schieben").
+
+Aufbau: dedizierter User `vmpush` **ohne Shell** auf dem Backup-Host, `authorized_keys` mit `restrict`, `from=<IP-KVM-HOST>` und einem **Forced Command** (`rrsync`), der rsync auf ein einziges Wurzelverzeichnis begrenzt.
+
+```bash
+# --- auf dem Backup-Host (nextcloud) ---
+sudo apt install -y rsync
+sudo mkdir -p /mnt/hdd/vm-incoming/vm-backups/libvirt-config /mnt/hdd/vm-incoming/vzdump
+sudo useradd --system --home /mnt/hdd/vm-incoming --shell /usr/sbin/nologin vmpush
+sudo chown -R vmpush:vmpush /mnt/hdd/vm-incoming && sudo chmod 700 /mnt/hdd/vm-incoming
+
+# rrsync-Pfad ermitteln (je nach Version /usr/bin/rrsync oder support-Verzeichnis)
+command -v rrsync || ls -l /usr/share/doc/rsync/support/rrsync
+
+sudo mkdir -p /mnt/hdd/vm-incoming/.ssh
+echo 'restrict,from="<IP-KVM-HOST>",command="/usr/bin/rrsync /mnt/hdd/vm-incoming" <PUBKEY>' |
+  sudo tee /mnt/hdd/vm-incoming/.ssh/authorized_keys
+sudo chown -R vmpush:vmpush /mnt/hdd/vm-incoming/.ssh
+sudo chmod 700 /mnt/hdd/vm-incoming/.ssh && sudo chmod 600 /mnt/hdd/vm-incoming/.ssh/authorized_keys
+
+# --- auf dem KVM-Host (thebigbang) ---
+sudo ssh-keygen -t ed25519 -f /root/.ssh/id_ed25519_vmpush -N '' -C 'vm-push@thebigbang'
+sudo ssh-keyscan -H <IP-BACKUP-HOST> | sudo tee -a /root/.ssh/known_hosts
+# Public Key in die authorized_keys-Zeile oben einsetzen, dann testen:
+sudo ssh -i /root/.ssh/id_ed25519_vmpush vmpush@<IP-BACKUP-HOST> true   # exit 0 ohne Passwort
+```
+
+**Wichtig:**
+- `restrict` ersetzt `no-agent-forwarding,no-port-forwarding,no-pty,no-X11-forwarding,no-user-rc` — keine Shell, kein Forwarding.
+- `from=` begrenzt auf die LAN-IP des KVM-Hosts (zusätzlich zur Firewall).
+- Der Forced Command macht den Key **unbrauchbar für alles außer rsync in genau dieses Verzeichnis** — `PUSH_CONF_DEST`/`PUSH_DUMP_DEST` in `homelab-vm-push.service` sind deshalb **relative** Pfade innerhalb von `/mnt/hdd/vm-incoming`; absolute Pfade oder `..` lehnt `rrsync` ab.
+- Das `rrsync`-Root ist bewusst ein **eigenes** Verzeichnis und nicht `/mnt/hdd`: Der Push-Key darf nicht in `immich-library`, das Borg-Repo oder das Staging-Repo schreiben können.
+- `sshd_config`: `AllowUsers`/`Match User vmpush` kann den Zugriff zusätzlich einschränken; `PermitRootLogin` bleibt unverändert (der Push läuft als `vmpush`, nicht als root).
+- Metrik/Alert: `vm_push_last_success_timestamp_seconds` + `VmPushTooOld`/`VmPushNeverRan`; im Backup-Lauf zusätzlich die Frischeprüfung `vm-push-stale` (`VM_PUSH_STALE_DAYS`).
+
+## 4. Detektion (Wazuh läuft bereits auf der monitor-VM)
 
 FIM-Regeln (syscheck) auf der Backup-VM und den Zielen, z. B.:
 
@@ -83,7 +120,7 @@ SSH-Logins außerhalb der Backup-Fenster (00:30–07:00 — vm-dump ab 00:30, VP
 Ein stiller Key-Diebstahl fällt so auf, auch wenn `restrict` den Schaden
 begrenzt.
 
-## 4. Verwandte Härtung (Deploy-Checks)
+## 5. Verwandte Härtung (Deploy-Checks)
 
 - Traefik (Homelab) mountet `docker.sock` — auch `:ro` ist API-seitig voll
   nutzbar. Besser: docker-socket-proxy (`CONTAINERS=1, POST=0`) dazwischen.

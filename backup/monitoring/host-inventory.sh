@@ -151,6 +151,37 @@ if have findmnt; then
 fi
 have lsblk && lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT 2>/dev/null
 
+sec "LVM: Volume Groups, Logical Volumes, freie Extents"
+if have vgs; then
+  vgs -o vg_name,pv_count,vg_size,vg_free,vg_free_count 2>/dev/null
+else
+  echo "(vgs nicht verfuegbar)"
+fi
+if have lvs; then
+  echo "--- LVs inkl. Mount-Status (Kandidaten fuer Dumps/Staging) ---"
+  # read-only-Schleife: keine Variablen, die aus der Subshell heraus muessten
+  lvs --noheadings -o lv_path,lv_size,vg_name,lv_name 2>/dev/null |
+  while read -r path size vg lv; do
+    [ -n "$path" ] || continue
+    fstype=$(lsblk -no FSTYPE "$path" 2>/dev/null | head -1)
+    if have findmnt; then
+      mnt=$(findmnt -no TARGET --source "$path" 2>/dev/null | head -1)
+    else
+      mnt=$(df -P "$path" 2>/dev/null | tail -1 | awk '{print $NF}')
+    fi
+    if [ -n "$mnt" ] && [ "$mnt" != "$path" ]; then
+      status="gemountet auf $mnt"
+    elif [ -n "$fstype" ]; then
+      status="hat $fstype, ist aber NICHT gemountet"
+    else
+      status="OHNE Dateisystem (mkfs noetig)"
+    fi
+    printf '%-42s %-8s %s/%s: %s\n' "$path" "${size:-?}" "$vg" "$lv" "$status"
+  done
+else
+  echo "(lvs nicht verfuegbar)"
+fi
+
 sec "Backup-Quellen und Staging (Pfade aus der .env)"
 pfad IMMICH_DATA "$(env_value IMMICH_DATA)"
 pfad PAPERLESS_DATA "$(env_value PAPERLESS_DATA)"
@@ -191,8 +222,10 @@ fi
 
 if [ -n "$VMCFG" ]; then
   erwartung "VM_CONFIG_DIR enthaelt ansible/ (Export des Ansible-Playbooks): $VMCFG/ansible" "[ -d '$VMCFG/ansible' ]"
-  erwartung "VM_CONFIG_DIR enthaelt libvirt-config/ (Export des vm-dump-Jobs): $VMCFG/libvirt-config" "[ -d '$VMCFG/libvirt-config' ]"
+  erwartung "VM_CONFIG_DIR enthaelt libvirt-config/ (per vm-push.sh vom KVM-Host): $VMCFG/libvirt-config" "[ -d '$VMCFG/libvirt-config' ]"
   erwartung "libvirt-config/lvm/ vorhanden (LVM-Metadaten)" "[ -d '$VMCFG/libvirt-config/lvm' ]"
+  erwartung "VM-Configs sind frisch (Push laeuft; backup.sh meldet sonst vm-push-stale)" \
+    "[ -n \"\$(find '$VMCFG' -type f -mtime -2 2>/dev/null | head -n 1)\" ]"
 else
   echo "uebersprungen: VM_CONFIG_DIR nicht gesetzt"
 fi

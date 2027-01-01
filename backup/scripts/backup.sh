@@ -82,25 +82,17 @@ backup_source_all traefik /data/traefik critical
 backup_source_all open-webui /data/open-webui optional
 backup_source_all searxng /data/searxng optional
 
-# --- NFS-Mount-Praesenz (opt-in per NFS_MARKER) -------------------------------
-# /data/vm-config und /data/vms kommen per NFS vom KVM-Host. Faellt der Mount
-# weg (Reboot vor NFS, Server down, falsche fstab), sieht der Container ein
-# leeres LOKALES Verzeichnis - und weil beide Tags optional sind, wuerde das
-# still uebersprungen: kein VM-Config-Backup, aber auch kein Fehler. Der Marker
-# ist eine Datei, die auf dem NFS-SERVER liegt und deshalb nur bei haengendem
-# Mount sichtbar ist.
-# Einrichtung: NFS_MARKER=.nfs-ok in backup/.env setzen UND auf dem KVM-Host
-#   sudo touch /srv/vm-backups/.nfs-ok /srv/vzdump/.nfs-ok
-# Leer (Default) = Pruefung aus, z. B. wenn beide Verzeichnisse lokal liegen.
-if [ -n "${NFS_MARKER:-}" ]; then
-  if [ -d /data/vm-config ] && [ ! -f "/data/vm-config/$NFS_MARKER" ]; then
-    log "CRITICAL /data/vm-config ohne Marker '$NFS_MARKER' - NFS-Mount vom KVM-Host fehlt?"
-    note_failure vm-config-mount
-  fi
-  if [ -d /data/vms ] && [ ! -f "/data/vms/$NFS_MARKER" ]; then
-    log "CRITICAL /data/vms ohne Marker '$NFS_MARKER' - NFS-Mount vom KVM-Host fehlt?"
-    note_failure vms-mount
-  fi
+# --- Frische der VM-Configs (Push vom KVM-Host) -------------------------------
+# /data/vm-config wird nicht mehr per NFS gemountet, sondern vom KVM-Host per
+# rsync/SSH geschoben (homelab-vm-push.service). Faellt der Push aus, liegt hier
+# der Vortagsstand - und weil 'vm-config' ein optionales Tag ist, wuerde das
+# ohne Frische-Pruefung still durchgehen. rsync -a erhaelt die mtimes, deshalb
+# ist "keine Datei juenger als N Tage" ein zuverlaessiger Indikator.
+# Leer = Pruefung aus (z. B. Single-Host-Setup ohne KVM-Host).
+if [ -n "${VM_PUSH_STALE_DAYS:-}" ] && [ -d /data/vm-config ] &&
+   ! dir_has_recent_file /data/vm-config "$VM_PUSH_STALE_DAYS"; then
+  log "CRITICAL VM-Configs aelter als $VM_PUSH_STALE_DAYS Tage - homelab-vm-push auf dem KVM-Host laeuft nicht"
+  note_failure vm-push-stale
 fi
 
 backup_source_all vm-config /data/vm-config optional

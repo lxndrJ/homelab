@@ -1,0 +1,49 @@
+[Unit]
+Description=Homelab VM-Config/Dump-Push zum Backup-Host (nach vm-dump, vor backup)
+Requires=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/homelab/backup
+# Quellpfade MUESSEN zu homelab-vm-dump.service passen.
+Environment=CONF_DIR=/srv/vm-backups/libvirt-config
+Environment=DUMP_DIR=/srv/vzdump
+# Ziel: dedizierter Push-User auf dem Backup-Host, dessen authorized_keys einen
+# Forced Command hat (restrict,from=<IP-KVM>,command="rrsync /mnt/hdd/vm-incoming").
+# PUSH_*_DEST sind deshalb Pfade RELATIV zu diesem rrsync-Root - absolute Pfade
+# oder ".." ausserhalb davon lehnt der Command ab. Muss der Hostname nicht
+# aufloesbar sein, hier die IP eintragen.
+Environment=PUSH_TARGET=vmpush@nextcloud
+Environment=PUSH_CONF_DEST=vm-backups/libvirt-config
+Environment=PUSH_DUMP_DEST=vzdump
+# Quellen nach erfolgreichem Push leeren? Default "no" (Spiegel-Modus):
+# backup_lv (500G) fasst zwei Dump-Generationen, und die zweite lokale Kopie
+# liegt auf einem ANDEREN physischen Medium als das Push-Ziel (Scratch-NVMe
+# hier, Backup-HDD auf nextcloud dort). "yes" macht die LV zum reinen Scratch
+# (Peak ~1x statt 2x) und pusht automatisch OHNE rsync --delete - sonst wuerde
+# ein fehlgeschlagener Dump den letzten guten Dump auf dem Backup-Host
+# loeschen. Auf "yes" nur umstellen, wenn die Summe der Dumps nicht mehr in
+# zwei Generationen auf die LV passt oder sie verkleinert werden soll.
+# DUMP_DIR bleibt dabei auf der dedizierten LV - NICHT auf / (Hypervisor bricht
+# bei vollem Root-FS) und nicht in vm_pool (live VM-Disks bekommen I/O-Fehler).
+Environment=PURGE_AFTER_PUSH=no
+Environment=SSH_KEY=/root/.ssh/id_ed25519_vmpush
+Environment=KNOWN_HOSTS=/root/.ssh/known_hosts
+# Metrik-Ziel: Default des Ubuntu-Pakets prometheus-node-exporter (dorthin
+# schreiben auch dessen Helfer-Units). Bei upstream-Binary/Container per
+# Drop-in anpassen; sonst sind die Metriken unsichtbar und VmPushNeverRan
+# feuert dauerhaft. Siehe backup/README.md "Monitoring > Einrichtung".
+Environment=PROM_TEXTFILE_DIR=/var/lib/prometheus/node-exporter
+# Budget = Wartezeit am flock + Push-Zeit: der Dump (00:30) darf bis 04:30
+# laufen, dazu bis ~1.5h rsync ueber LAN. Type=oneshot hat kein Start-Timeout
+# und RuntimeMaxSec= wirkt bei oneshot nicht (systemd.service(5)).
+TimeoutStartSec=6h
+# Dasselbe flock wie homelab-vm-dump.service: der Push wartet, bis der Dump
+# fertig ist, statt halbe qcow2-Dateien zu schieben. After= allein wuerde nicht
+# zuverlaessig greifen (zwei getrennt ausloesende Timer).
+ExecStart=/usr/bin/flock /run/lock/homelab-vm-dump.lock /srv/homelab/backup/scripts/vm-push.sh
+# Push-Frische als Prometheus-Metrik (node_exporter textfile collector auf dem
+# KVM-Host): ohne sie faellt ein still fehlgeschlagener Push erst auf, wenn der
+# Backup-Lauf vm-push-stale meldet oder ein Restore alte VM-Configs liefert.
+ExecStartPost=/bin/sh -c 'mkdir -p "$PROM_TEXTFILE_DIR" && printf "vm_push_last_success_timestamp_seconds %s\n" "$(date +%%s)" > "$PROM_TEXTFILE_DIR/homelab-vm-push.prom" && chmod 644 "$PROM_TEXTFILE_DIR/homelab-vm-push.prom"'

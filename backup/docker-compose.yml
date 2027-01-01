@@ -45,9 +45,10 @@ services:
       RESTIC_CHECK_SUBSET: "${RESTIC_CHECK_SUBSET:-1%}"
       TZ: "${TZ:-Europe/Berlin}"
       PAPERLESS_EXPORT_DIR: "${PAPERLESS_EXPORT_DIR:-}"
-      # Opt-in-Pruefung, ob die NFS-Mounts vom KVM-Host wirklich haengen
-      # (Marker-Datei auf dem Server). Leer = Pruefung aus.
-      NFS_MARKER: "${NFS_MARKER:-}"
+      # Frische der per Push gelieferten VM-Configs: backup.sh meldet
+      # vm-push-stale, wenn in /data/vm-config keine Datei juenger als N Tage
+      # ist (rsync -a erhaelt die mtimes). Leer = Pruefung aus.
+      VM_PUSH_STALE_DAYS: "${VM_PUSH_STALE_DAYS:-2}"
       VPS_STRATO_SSH: "${VPS_STRATO_SSH:-}"
       VPS_STRATO_STACK_DIR: "${VPS_STRATO_STACK_DIR:-/opt/zuendgeist}"
       VPS_STRATO_SYNC_PATHS: "${VPS_STRATO_SYNC_PATHS:-offenba/backup ghost-content compose.yml .env}"
@@ -72,8 +73,8 @@ services:
       - ${BAUKASTEN_QUEUE_DIR:-/data/baukasten/queue}:/data/baukasten-queue:ro
       - ${TRAEFIK_CONFIG:-/opt/traefik}:/data/traefik:ro
       - ${AIO_BORG_DIR:-/mnt/aio-backup/nextcloud-aio-borg}:/data/aio-borg:ro
-      - ${VM_CONFIG_DIR:-/srv/vm-backups}:/data/vm-config:ro
-      - ${VM_BACKUP_DIR:-/srv/vzdump}:/data/vms:ro
+      - ${VM_CONFIG_DIR:-/mnt/hdd/vm-incoming/vm-backups}:/data/vm-config:ro
+      - ${VM_BACKUP_DIR:-/mnt/hdd/vm-incoming/vzdump}:/data/vms:ro
       - ${S3_STAGING_DIR:-/mnt/hdd/backup-repos/s3}:/data/s3-repo
       - ${VPS_STAGING_DIR:-/mnt/hdd/vps-staging}:/data/vps-staging
       - ./config/ssh-vps:/config/ssh-vps:ro

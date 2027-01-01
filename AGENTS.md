@@ -76,4 +76,4 @@ Für den Abgleich zwischen Repo und echten Hosts gibt es `backup/monitoring/host
 ## Konventionen
 
 - Doku, Kommentare und Commit-Messages auf Deutsch; Commits imperativ ("Entferne …"). Branches bisher `vibe/<topic>`, Merge per PR nach `main`.
-- UID/GID-Erhalt: Exporte laufen als root mit `rsync -a`; Restore mit `tar --numeric-owner -p` bzw. restic als root.
+- UID/GID-Erhalt: Exporte laufen als root mit `rsync -a`; Restore mit `tar --numeric-owner -p` bzw. restic als root. **Ausnahme VM-Push:** der Empfänger-rsync läuft als `vmpush` → Dateien kommen als `vmpush:vmpush` an (Modi/mtimes bleiben; die `vm-push-stale`-Prüfung nutzt mtimes). Restore aufs KVM-Host chownt ohnehin (`libvirt-qemu:kvm`).

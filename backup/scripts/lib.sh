@@ -68,6 +68,13 @@ IMMICH_S3_CRYPT_DEST="${IMMICH_S3_CRYPT_REMOTE:-immich-crypt}:"
 RCLONE_NET_FLAGS="--contimeout 30s --timeout 5m --retries 3 --low-level-retries 10"
 if [ -n "${RCLONE_BWLIMIT:-}" ]; then
   RCLONE_NET_FLAGS="$RCLONE_NET_FLAGS --bwlimit $RCLONE_BWLIMIT"
+else
+  # rclone liest RCLONE_*-Env-Variablen zusaetzlich selbst: ein LEERES
+  # RCLONE_BWLIMIT (compose setzt die Variable immer, Default "") bricht
+  # jeden rclone-Aufruf mit "Invalid value ... --bwlimit" ab - auch wenn
+  # hier gar kein Flag gesetzt wuerde. Leere Variable daher entfernen,
+  # kein Subprocess (rclone, restic-rclone-Backend) darf sie sehen.
+  unset RCLONE_BWLIMIT
 fi
 
 # Frische-Check fuer App-erzeugte Dumps/Exporte (Immich-DB-Dumps,

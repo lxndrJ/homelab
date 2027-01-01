@@ -42,27 +42,29 @@ groups:
 
       # KVM-Host (thebigbang): VM-Disks-Pool und Dump-Verzeichnis. /srv existiert
       # dort nicht als eigenes Dateisystem (liegt auf /), deshalb die echten
-      # Mountpoints: ubuntu-vg-vm_pool und data_vg-backup_lv (/srv/vzdump).
+      # Mountpoints: ubuntu-vg-vm_pool und data_vg-backup_lv (/srv/vzdump) auf
+      # dem KVM-Host, dazu data_vg-vmincoming_lv (/mnt/hdd/vm-incoming, das
+      # Push-Ziel) auf dem Backup-Host.
       - alert: HostPoolFillingUp
         expr: |
-          predict_linear(node_filesystem_avail_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump"}[24h], 7*86400) < 0
-          and node_filesystem_avail_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump"}
-            / node_filesystem_size_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump"} < 0.2
+          predict_linear(node_filesystem_avail_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump|/mnt/hdd/vm-incoming"}[24h], 7*86400) < 0
+          and node_filesystem_avail_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump|/mnt/hdd/vm-incoming"}
+            / node_filesystem_size_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump|/mnt/hdd/vm-incoming"} < 0.2
         for: 30m
         labels:
           severity: warning
         annotations:
-          summary: "KVM-Pool {{ $labels.mountpoint }} wird in ~7 Tagen voll"
-          description: "Bei aktuellem Trend ist {{ $labels.mountpoint }} auf dem KVM-Host in 7 Tagen aufgebraucht (/var/lib/libvirt/images = VM-Disks, /srv/backup = VM-Image-Dumps auf data_vg-backup_lv, 500G). Maßnahmen: DOMAINS in homelab-vm-dump.service reduzieren oder DUMP_IMAGES=no, Overlays mit virt-sparsify verkleinern, LV erweitern. qcow2_image_size_bytes zeigt die größten Images."
+          summary: "Pool {{ $labels.mountpoint }} wird in ~7 Tagen voll"
+          description: "Bei aktuellem Trend ist {{ $labels.mountpoint }} in 7 Tagen aufgebraucht (/var/lib/libvirt/images = VM-Disks und /srv/vzdump = Dump-Scratch auf data_vg-backup_lv, beides KVM-Host; /mnt/hdd/vm-incoming = Push-Ziel auf data_vg-vmincoming_lv, Backup-Host). Maßnahmen: DOMAINS in homelab-vm-dump.service reduzieren oder DUMP_IMAGES=no, Overlays mit virt-sparsify verkleinern, verwaiste Dumps gelöschter VMs aus /mnt/hdd/vm-incoming/vzdump entfernen, LV aus VFree erweitern (lvextend -r). qcow2_image_size_bytes zeigt die größten Images."
 
       - alert: HostPoolCritical
-        expr: (1 - node_filesystem_avail_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump"} / node_filesystem_size_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump"}) > 0.9
+        expr: (1 - node_filesystem_avail_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump|/mnt/hdd/vm-incoming"} / node_filesystem_size_bytes{mountpoint=~"/var/lib/libvirt/images|/srv/vzdump|/mnt/hdd/vm-incoming"}) > 0.9
         for: 5m
         labels:
           severity: critical
         annotations:
-          summary: "KVM-Pool {{ $labels.mountpoint }} zu 90 % voll"
-          description: "VMs können bei vollem Pool einfrieren (I/O error), Image-Dumps schlagen fehl. Sofort Platz schaffen."
+          summary: "Pool {{ $labels.mountpoint }} zu 90 % voll"
+          description: "VMs können bei vollem Pool einfrieren (I/O error), Image-Dumps oder der VM-Push (rsync ENOSPC auf /mnt/hdd/vm-incoming) schlagen fehl. Sofort Platz schaffen."
 
       # --- Vorstufen des Backup-Laufs (VM-Dump 00:30, Ansible-Export 02:30) ---
       # Beide liefern nur "optionale" restic-Tags: ohne diese Metriken bleibt ein

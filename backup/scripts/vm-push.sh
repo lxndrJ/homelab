@@ -28,30 +28,42 @@ CONF_DIR=${CONF_DIR:-/srv/vm-backups/libvirt-config}
 DUMP_DIR=${DUMP_DIR:-/srv/vzdump}
 PUSH_TARGET=${PUSH_TARGET:?PUSH_TARGET=vmpush@<backup-host> erforderlich}
 # Ziele auf dem Backup-Host - MUESSEN innerhalb des rrsync-Roots liegen, sonst
-# lehnt der Forced Command ab. Getrennte Verzeichnisse pro Inhalt, weil rsync
-# --delete benutzt wird: nie auf den Elternordner zeigen, der auch den
-# Ansible-Export (ansible/) enthaelt.
+# lehnt der Forced Command ab. Getrennte Verzeichnisse pro Inhalt: im Spiegel-
+# Modus (PURGE_AFTER_PUSH=no) laeuft rsync mit --delete, das nie auf den
+# Elternordner zeigen darf (der enthaelt auch den Ansible-Export ansible/).
 PUSH_CONF_DEST=${PUSH_CONF_DEST:-vm-backups/libvirt-config}
 PUSH_DUMP_DEST=${PUSH_DUMP_DEST:-vzdump}
 PUSH_DUMPS=${PUSH_DUMPS:-yes}
 # Quellen nach ERFOLGREICHEM Push leeren (nur Inhalt, nicht das Verzeichnis).
-# Default nein: die LV ist dediziert, die zweite Kopie kostet nichts und ist ein
-# lokaler Puffer, falls auf dem Backup-Host etwas schiefgeht. Sinnvoll wird "yes"
-# erst, wenn die LV schrumpfen soll oder der Platz anderswo gebraucht wird.
-# Sicherheit: geloescht wird ausschliesslich nach rsync-Exit 0; eine leere Quelle
-# wird uebersprungen (kein --delete gegen ein leeres Verzeichnis, sonst wuerde
-# das Ziel auf dem Backup-Host geleert).
+# Split-Layout (kleine Scratch-LV backup_lv auf dem Host + eigene Ziel-LV
+# vmincoming_lv in der Backup-VM, Mount /mnt/hdd/vm-incoming): "yes" ist der
+# Normalfall, sonst passt nur die haelffte der Dump-Groesse auf den Scratch
+# (Peak im Spiegel-Modus = alte Dumps + neue .partial = 2x). Mit "no" bleibt
+# die zweite lokale Kopie auf dem Host liegen - nur noetig, wenn die LV gross
+# genug fuer 2x ist. Sicherheit: geloescht wird ausschliesslich nach rsync-
+# Exit 0; eine leere Quelle wird uebersprungen (kein sinnloser rsync-Lauf).
 PURGE_AFTER_PUSH=${PURGE_AFTER_PUSH:-no}
 SSH_KEY=${SSH_KEY:-/root/.ssh/id_ed25519_vmpush}
 KNOWN_HOSTS=${KNOWN_HOSTS:-/root/.ssh/known_hosts}
 # SSH_OPTS und RSYNC_OPTS sind absichtlich unquoted (mehrere Optionen, ein Wert)
 SSH_OPTS="-i $SSH_KEY -o UserKnownHostsFile=$KNOWN_HOSTS -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=30"
 # -a: Rechte/UID/GID erhalten (Restore mit tar --numeric-owner -p);
-# --delete: Ziel spiegelt die Quelle; --partial + --timeout: lange Uebertragung
-# bricht bei Haengern ab statt ewig zu warten; --inplace bewusst NICHT, damit
-# rsync Temporaer-Dateien schreibt und atomar umbenennt - ein gleichzeitig
-# lesender Backup-Lauf sieht deshalb nie eine halbe Datei.
-RSYNC_OPTS="-a --delete --partial --timeout=600 --info=stats1"
+# --partial + --timeout: lange Uebertragung bricht bei Haengern ab statt ewig
+# zu warten; --inplace bewusst NICHT, damit rsync Temporaer-Dateien schreibt
+# und atomar umbenennt - ein gleichzeitig lesender Backup-Lauf sieht deshalb
+# nie eine halbe Datei.
+# --delete NUR im Spiegel-Modus (PURGE_AFTER_PUSH=no): die Quelle ist ein
+# dauerhafter Bestand, das Ziel soll ihm exakt folgen. Im Purge-Modus ist die
+# Quelle dagegen eine Warteschlange, die nach jedem Push geleert wird: schlaegt
+# der Dump einer VM fehl, fehlt deren Datei in der Quelle - mit --delete wuerde
+# der Push dann den LETZTEN GUTEN Dump dieser VM auf dem Backup-Host loeschen.
+# Ohne --delete wird das Ziel zur Union "letzter guter Stand pro VM"; verwaiste
+# Dumps geloeschter/umbenannter VMs raeumt man gelegentlich manuell auf
+# (backup/README.md, "Fehlerbilder").
+RSYNC_OPTS="-a --partial --timeout=600 --info=stats1"
+if [ "$PURGE_AFTER_PUSH" != "yes" ]; then
+  RSYNC_OPTS="$RSYNC_OPTS --delete"
+fi
 
 [ -f "$SSH_KEY" ] || die "SSH-Key fehlt: $SSH_KEY (Setup: backup/ssh/README.md)"
 [ -f "$KNOWN_HOSTS" ] || die "known_hosts fehlt: $KNOWN_HOSTS (ssh-keyscan des Backup-Hosts)"

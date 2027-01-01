@@ -233,6 +233,12 @@ fi
 if [ -n "$VMS" ]; then
   erwartung "keine scratch-* oder *.partial-Reste im Dump-Verzeichnis (Guard wuerde sonst dauernd anspringen): $VMS" \
     "[ -z \"\$(ls -A '$VMS'/scratch-* '$VMS'/*.partial 2>/dev/null)\" ]"
+  # Ziel-Layout 01/2027: das Push-Root ist eine eigene, an die VM durchgereichte
+  # LV (data_vg-vmincoming_lv), kein Verzeichnis auf der Backup-HDD. WARN waehrend
+  # der Migration (altes HDD-Verzeichnis) ist gewollt.
+  VMSROOT=$(dirname "$VMS")
+  erwartung "Push-Root ist ein eigenes Dateisystem (durchgereichte vmincoming_lv statt HDD-Verzeichnis): $VMSROOT" \
+    "have findmnt && findmnt -rn '$VMSROOT'"
   printf '      Dump-Dateien: %s\n' "$(ls -1 "$VMS" 2>/dev/null | head -8 | tr '\n' ' ')"
 else
   echo "uebersprungen: VM_BACKUP_DIR nicht gesetzt"

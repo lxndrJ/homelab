@@ -89,17 +89,48 @@ if command -v vgs >/dev/null 2>&1; then
 fi
 
 # Live-Dump einer laufenden VM per virsh backup-begin im PULL-Modus:
-# libvirt startet pro VM einen NBD-Export auf 127.0.0.1 (Port vergibt libvirt;
-# die Ausgabe von backup-begin enthaelt KEINE URLs - Port und Exportnamen stehen
-# nur in virsh backup-dumpxml). qemu-img liest die Exports (Exportname =
-# Disk-Target, Sicht ist raw) und schreibt qcow2 nach DUMP_DIR. Scratch-Dateien
-# (Gast-Writes waehrend des Dumps) liegen auf der Dump-LV, libvirt legt sie
-# selbst an und loescht sie beim Job-Ende. Block-Geraete (LVs/Passthrough) und
-# ISO-Laufwerke werden mit backup='no' markiert - sie sind entweder anderweitig
-# gesichert (z. B. HDD) oder bewusst nicht dumpbar (z. B. Storj-Nodes).
+# libvirt startet pro VM einen NBD-Export auf 127.0.0.1. ACHTUNG: Ubuntu 24.04
+# (libvirt 10.0) verlangt einen EXPLIZITEN TCP-Port im Backup-XML ("must
+# specify TCP port for now", Realfall 01/2027) - nur neuere libvirt-Versionen
+# waehlen ihn selbst. Deshalb sucht find_free_port einen freien Port (ss-Scan
+# ueber NBD_PORT_START..NBD_PORT_END, Default 10809-10899; python3-Fallback).
+# qemu-img liest die Exports (Exportname = Disk-Target, Sicht ist raw) und
+# schreibt qcow2 nach DUMP_DIR. Scratch-Dateien (Gast-Writes waehrend des
+# Dumps) liegen auf der Dump-LV, libvirt/QEMU legt sie selbst an und loescht
+# sie beim Job-Ende - deshalb gehoert das Scratch-Verzeichnis dem QEMU-User.
+# Block-Geraete (LVs/Passthrough) und ISO-Laufwerke werden mit backup='no'
+# markiert - sie sind entweder anderweitig gesichert (z. B. HDD) oder bewusst
+# nicht dumpbar (z. B. Storj-Nodes).
 # WICHTIG: Der Pull-Modus-Job endet NICHT von selbst, sondern erst per
 # virsh domjobabort (ein Kommando "virsh backup-end" existiert in libvirt
 # nicht). Ohne Abbruch blockiert der aktive Job den naechsten backup-begin.
+
+# Freien TCP-Port fuer den NBD-Export suchen. ss (iproute2) scannt die
+# LISTEN-Ports; ohne ss nimmt python3 einen Kernel-zugewiesenen Port; ohne
+# beides wird der Start-Port mit Warnung benutzt (Kollision -> sichtbarer
+# backup-begin-Fehler). Das Zeitfenster zwischen Scan und libvirt-Bind ist
+# klein; eine Kollision meldet backup-begin und der naechste Lauf scannt neu.
+find_free_port() {
+  p=${NBD_PORT_START:-10809}
+  end=${NBD_PORT_END:-10899}
+  if command -v ss >/dev/null 2>&1; then
+    while [ "$p" -le "$end" ]; do
+      if ! ss -ltn 2>/dev/null | grep -q ":$p "; then
+        printf '%s\n' "$p"
+        return 0
+      fi
+      p=$((p + 1))
+    done
+    return 1
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()' && return 0
+    return 1
+  fi
+  echo "WARN: weder ss noch python3 fuer die Port-Wahl - nehme $p (Kollision moeglich)" >&2
+  printf '%s\n' "$p"
+}
+
 dump_running_vm() {
   d=$1
   xml=$(mktemp "/tmp/homelab-backup-$d.XXXXXX")
@@ -133,13 +164,21 @@ dump_running_vm() {
     return 0
   fi
 
-  # Backup-XML: Pull-Modus, NBD-Server nur auf localhost; ohne Port-Angabe
-  # waehlt libvirt einen freien Port (ab libvirt 8.10). Nicht gelistete Disks
+  # Backup-XML: Pull-Modus, NBD-Server nur auf localhost. Der Port MUSS
+  # explizit angegeben werden (libvirt 10.0/Ubuntu 24.04: "must specify TCP
+  # port for now") - find_free_port sucht einen freien. Nicht gelistete Disks
   # wuerde libvirt mit Default-Einstellungen ebenfalls sichern wollen ->
   # Block-/ISO-Disks explizit backup='no' setzen.
+  port=$(find_free_port) || {
+    echo "  kein freier NBD-Port im Bereich ${NBD_PORT_START:-10809}-${NBD_PORT_END:-10899} fuer $d"
+    note_failure "nbd-port-$d"
+    rm -f "$xml" "$jobxml"
+    rm -rf "$scratch_dir"
+    return 0
+  }
   {
     echo "<domainbackup mode='pull'>"
-    echo "  <server transport='tcp' name='127.0.0.1'/>"
+    echo "  <server transport='tcp' name='127.0.0.1' port='$port'/>"
     echo "  <disks>"
     printf '%s\n' "$disks_raw" | awk -v scratch="$scratch_dir" '
       $1 == "Type" || $3 == "" || $3 == "Target" { next }
@@ -183,7 +222,7 @@ dump_running_vm() {
     virsh domfsthaw "$d" >/dev/null 2>&1 || true
   fi
 
-  # Tatsaechlichen NBD-Port aus der Job-Beschreibung lesen (Exportname = Target)
+  # Port aus der Job-Beschreibung gegenlesen (Sanity-Check; Exportname = Target)
   virsh backup-dumpxml "$d" > "$jobxml" 2>/dev/null || true
   port=$(sed -n "s/.*port='\([0-9][0-9]*\)'.*/\1/p" "$jobxml" | head -n 1)
   if [ -z "$port" ]; then

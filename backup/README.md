@@ -211,6 +211,8 @@ sudo mount -a && df -h /srv/vzdump
 
 Ausgeschlossen ist damit nur, **dieselbe LV gleichzeitig auf beiden Seiten rw zu mounten** — der Zwischenspeicher bleibt auf dem Host, das Ziel ist ein normales Verzeichnis auf der Backup-HDD, dazwischen transportiert rsync/SSH. Lokal schreiben (`.partial` + atomarer Rename) und dann `rsync` (Checksummen, Resume) ist prüfbar und wiederholbar. Der Push lässt Scratch-/Partial-Artefakte außen vor (`--exclude=scratch-* --exclude=*.scratch --exclude=*.partial`, gleiche Liste wie `config/excludes/vms.txt`); Achtung: `--delete` entfernt ausgeschlossene Altlasten im Ziel nicht mit — dort einmalig manuell aufräumen. `rsync` ohne `--inplace` schreibt zudem Temp-Dateien und benennt um — ein gleichzeitig lesender Backup-Lauf sieht nie eine halbe Datei.
 
+**Ownership im Ziel ist `vmpush:vmpush`** (beobachtet 01/2027, erster Real-Push): der Empfänger-rsync läuft unter dem Forced Command als unprivilegierter User `vmpush` und kann kein root-Ownership setzen — `rsync -a` erhält Modi und **mtimes** (wichtig: die `vm-push-stale`-Prüfung in `backup.sh` liest sie), Ownership fällt aber auf den Empfänger-User zurück. Der Backup-Container liest als root (kein Problem); beim Restore auf den KVM-Host muss der Besitzer ohnehin neu gesetzt werden (siehe „Restore").
+
 **Warum nicht virtiofs?** virtiofs (host → guest, `<filesystem type='mount' accessmode='passthrough'>`) wäre technisch der eleganteste Mount: kein Netzwerk-Dienst, und `passthrough` löst das `chmod 700`-Problem von `CONF_DIR` ohne jede `root_squash`-Diskussion (virtiofsd läuft als root, der Backup-Container auch). Als **Transportweg für den primären Backup-Pfad** scheidet es trotzdem aus:
 
 1. **Kaltstart der VM.** virtiofs braucht `<memoryBacking><source type='memfd'/><access mode='shared'/></memoryBacking>`, und das lässt sich an einer laufenden VM nicht ändern → `nextcloud` (AIO, Immich, Paperless, n8n und **Traefik** als Reverse Proxy für alles) müsste neu definiert und kalt gestartet werden. Ohne `<source type='memfd'/>` fällt libvirt auf `memory-backend-file` zurück und legt eine Datei in **Größe des VM-RAM** unter `/var/lib/libvirt/qemu/ram` an — auf der Root-LV, nicht im RAM.
@@ -1044,6 +1046,8 @@ API-Tokens sind nicht im Export enthalten und müssen neu erzeugt werden.
 Für `restore.sh s3` kopiert das Skript das S3-Repo zunächst in ein temporäres Verzeichnis (`RESTORE_TMP_DIR`, Default `/tmp` = Writable-Layer des Containers) und restoriert danach daraus. Bei großen Repos reicht `/tmp` oft nicht: `RESTORE_TMP_DIR=/restore/tmp` legt die Kopie auf den Host (das rw gemountete `RESTORE_DIR`), alternativ ein eigenes Volume in `docker-compose.yml` mounten. Die Dateien liegen danach unter `$RESTORE_DIR/data/...`. `list.sh s3` listet das lokale S3-Repo; auf einem neuen Host ohne lokales Repo direkt `restore.sh s3 latest /restore` ausführen.
 
 **Nextcloud wiederherstellen:** Borg-Repo von S3 oder GDrive zurückkopieren (siehe Abschnitt "Nextcloud AIO") und Restore über die AIO-Oberfläche durchführen.
+
+**VM-Image wiederherstellen:** qcow2 aus dem restic-Snapshot (Tag `vms`) oder direkt aus `/mnt/hdd/vm-incoming/vzdump/` auf den KVM-Host holen, Domain-XML liegt in `/mnt/hdd/vm-incoming/vm-backups/libvirt-config/` (`virsh define`). Vor dem Start Besitzer setzen, wie libvirt ihn erwartet (Ubuntu-Default: `libvirt-qemu:kvm`, siehe `dynamic_owners` in `/etc/libvirt/qemu.conf`) — über den Push gekommene Dateien sind `vmpush:vmpush`, nicht `root:root`.
 
 ### Restore-Test (monatlich, automatisiert)
 

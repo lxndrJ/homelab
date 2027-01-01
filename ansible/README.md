@@ -1,6 +1,6 @@
 # Ansible: VM-Config-Export
 
-Sammelt **vor dem Backup-Lauf** die Konfiguration aller VMs per SSH ein und legt sie unter `/srv/vm-backups/ansible/<vm>` ab. Der Backup-Container (siehe `../backup/`) nimmt das Verzeichnis als `/data/vm-config` auf und sichert es mit restic-Tags `vm-config:<name>`.
+Sammelt **vor dem Backup-Lauf** die Konfiguration aller VMs per SSH ein und legt sie unter `/mnt/hdd/vm-incoming/vm-backups/ansible/<vm>` ab. Der Backup-Container (siehe `../backup/`) nimmt das Verzeichnis als `/data/vm-config` auf und sichert es mit restic-Tags `vm-config:<name>`.
 
 ## Zweck
 
@@ -19,7 +19,7 @@ cd ansible
 cp inventory.ini.example inventory.ini          # Hostnamen + IPs anpassen
 cp host_vars/docker-vm.yml.example host_vars/<vm>.yml   # pro VM eine Datei
 cp ansible.cfg.example ansible.cfg
-sudo mkdir -p /srv/vm-backups && sudo chmod 700 /srv/vm-backups
+sudo mkdir -p /mnt/hdd/vm-incoming/vm-backups && sudo chmod 700 /mnt/hdd/vm-incoming/vm-backups
 
 # SSH-Key des Backup-Hosts auf alle VMs verteilen (einmalig)
 ssh-copy-id root@<vm>
@@ -36,7 +36,7 @@ ansible-playbook site.yml
 
 - `known_hosts` ist gitignored (hostspezifisch). Ändert sich ein Host-Key (VM neu aufgebaut), bricht der Export mit einem Host-Key-Fehler ab → Zeile für den Host neu einscannen (`ssh-keyscan -H <ip>`) und `known_hosts` ersetzen. Das ist gewollt: ohne Prüfung wäre der Root-SSH-Zugriff auf alle VMs MITM-anfällig.
 - **Benutzer:** Die Vorlage nutzt `ansible_user=root` (einfachste Variante). Empfohlen ist ein eigener Export-User mit passwordless sudo (`ansible_user=export ansible_become=true ansible_become_method=sudo`, siehe Kommentar in `inventory.ini.example`) — der Backup-Host braucht dann kein Root-SSH auf jede VM. `site.yml` arbeitet bereits mit `become: true`.
-- `/srv/vm-backups` wird von `site.yml` zusätzlich mit `mode: 0700` angelegt/geprüft, damit die Klartext-Exporte nicht versehentlich world-readable sind.
+- `/mnt/hdd/vm-incoming/vm-backups` wird von `site.yml` zusätzlich mit `mode: 0700` angelegt/geprüft, damit die Klartext-Exporte nicht versehentlich world-readable sind.
 
 ## Zeitplan
 
@@ -57,7 +57,7 @@ Der Hypervisor steht als Gruppe `kvm_host` in der Inventory (siehe `inventory.in
 
 ## Hinweise
 
-- **Secrets:** Exporte können `.env`-Dateien und Passwörter enthalten. `inventory.ini`, `host_vars/*` und der Export unter `/srv/vm-backups` sind Klartext — Verzeichnis mit `chmod 700`, und echte Inventory/Host-Var-Dateien nicht committen (nur die `.example`-Templates).
+- **Secrets:** Exporte können `.env`-Dateien und Passwörter enthalten. `inventory.ini`, `host_vars/*` und der Export unter `/mnt/hdd/vm-incoming/vm-backups` sind Klartext — Verzeichnis mit `chmod 700`, und echte Inventory/Host-Var-Dateien nicht committen (nur die `.example`-Templates).
 - **UIDs/GIDs:** Der Export läuft als root, `ansible.builtin.synchronize` (rsync `-a`) erhält Berechtigungen und numerische IDs. Beim Restore `tar --numeric-owner -p` verwenden.
 - **Ignorierte Fehler:** Nicht jede VM hat netplan/systemd-Units; fehlende Pfade werden übersprungen, damit ein Playbook-Lauf nicht komplett abbricht.
 - Zielzustand wäre, die VMs komplett in Ansible zu deklarieren; dieser Export ist das Sicherheitsnetz für den unmodellierten Rest.
@@ -71,4 +71,4 @@ Der Backup-Host (VM `nextcloud-ubuntu24.04`, auf dem `ansible-playbook` und `doc
 
 Vorlage: `host_vars/nextcloud.yml.example` (mit den echten Compose-Projektverzeichnissen aus dem Inventar: `/opt/nextcloud-aio`, `/opt/paperless`, `/opt/immich`, `/opt/open-webui`, `/opt/n8n`, `/opt/searxng`). Die `compose_dirs` müssen die echten Projektverzeichnisse sein — die liefert `../backup/monitoring/host-inventory.sh` im Abschnitt „Docker-Bind-Mounts" (pro Container das Label `com.docker.compose.project.working_dir`).
 
-**Dieser Export liegt als Klartext auf NFS** (`/srv/vm-backups/ansible`, `chmod 700`, danach restic-verschlüsselt) — deshalb filtert `site.yml` die Compose-Stapel über `compose_rsync_opts` (host_vars): live DB-Daten (`/opt/immich/postgres`), regenerierbare Caches, Verzeichnisse die bereits verschlüsselte restic-Quellen sind (`data/`, `n8n-data/`, `tenants/`) und private Keys (`sftp-ssh/`, `sftp-keys/`) bleiben draußen. `/opt/traefik` wird gar nicht erst exportiert (ist restic-Quelle `TRAEFIK_CONFIG`, und `acme.json`/`secrets/` gehören nicht in den Klartext-Export). `config_dirs` enthält nur `/home/nextcloud/cacerts`, weil `site.yml` fstab, hosts, netplan, systemd-Units, cron.d und die Paketliste ohnehin einsammelt.
+**Dieser Export liegt als Klartext auf NFS** (`/mnt/hdd/vm-incoming/vm-backups/ansible`, `chmod 700`, danach restic-verschlüsselt) — deshalb filtert `site.yml` die Compose-Stapel über `compose_rsync_opts` (host_vars): live DB-Daten (`/opt/immich/postgres`), regenerierbare Caches, Verzeichnisse die bereits verschlüsselte restic-Quellen sind (`data/`, `n8n-data/`, `tenants/`) und private Keys (`sftp-ssh/`, `sftp-keys/`) bleiben draußen. `/opt/traefik` wird gar nicht erst exportiert (ist restic-Quelle `TRAEFIK_CONFIG`, und `acme.json`/`secrets/` gehören nicht in den Klartext-Export). `config_dirs` enthält nur `/home/nextcloud/cacerts`, weil `site.yml` fstab, hosts, netplan, systemd-Units, cron.d und die Paketliste ohnehin einsammelt.

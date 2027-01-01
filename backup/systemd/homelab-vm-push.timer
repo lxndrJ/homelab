@@ -1,0 +1,14 @@
+[Unit]
+Description=Tägl. VM-Push zum Backup-Host (02:00, nach vm-dump 00:30, vor Backup 03:00)
+
+[Timer]
+# 02:00: nach dem vm-dump (00:30, Budget 4h) und vor dem Backup-Lauf auf dem
+# Backup-Host (03:00). Laeuft der Dump noch, wartet der Push am flock
+# (/run/lock/homelab-vm-dump.lock) - TimeoutStartSec=6h deckt Warten + Push.
+# rsync schreibt Temporaer-Dateien und benennt atomar um, ein gleichzeitig
+# lesender Backup-Lauf sieht also nie halbe Dateien (hoechstens den Vortagsstand).
+OnCalendar=*-*-* 02:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

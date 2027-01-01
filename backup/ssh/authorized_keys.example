@@ -10,3 +10,10 @@ restrict,from="<ABSANDER-IP>" ssh-ed25519 AAAA... homelab-vps-pull
 #
 # Ansible-Export-User (VMs/KVM-Host/Relay): kein PTY/Forwarding, nur sudo rsync
 restrict,from="<ABSANDER-IP>" ssh-ed25519 AAAA... homelab-ansible-export
+#
+# VM-Push (KVM-Host -> Backup-Host, vm-push.sh): restrict + from + Forced
+# Command. rrsync begrenzt rsync auf EIN Wurzelverzeichnis; die Ziele in
+# homelab-vm-push.service (PUSH_CONF_DEST/PUSH_DUMP_DEST) sind deshalb RELATIVE
+# Pfade innerhalb dieses Roots. Pfad zu rrsync pruefen: command -v rrsync
+# bzw. /usr/share/doc/rsync/support/rrsync. Setup: README.md, Abschnitt 3.
+restrict,from="<IP-KVM-HOST>",command="/usr/bin/rrsync /mnt/hdd/vm-incoming" ssh-ed25519 AAAA... vm-push

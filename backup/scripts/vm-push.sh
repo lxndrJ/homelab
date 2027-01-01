@@ -24,8 +24,8 @@ set -eu
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 die() { log "ERROR: $*"; exit 1; }
 
-CONF_DIR=${CONF_DIR:-/srv/backup/libvirt-config}
-DUMP_DIR=${DUMP_DIR:-/srv/backup/vzdump}
+CONF_DIR=${CONF_DIR:-/srv/vm-backups/libvirt-config}
+DUMP_DIR=${DUMP_DIR:-/srv/vzdump}
 PUSH_TARGET=${PUSH_TARGET:?PUSH_TARGET=vmpush@<backup-host> erforderlich}
 # Ziele auf dem Backup-Host - MUESSEN innerhalb des rrsync-Roots liegen, sonst
 # lehnt der Forced Command ab. Getrennte Verzeichnisse pro Inhalt, weil rsync

@@ -11,8 +11,8 @@
 # (VM_CONFIG_DIR / VM_BACKUP_DIR).
 set -eu
 
-CONF_DIR=${CONF_DIR:-/srv/backup/libvirt-config}
-DUMP_DIR=${DUMP_DIR:-/srv/backup/vzdump}
+CONF_DIR=${CONF_DIR:-/srv/vm-backups/libvirt-config}
+DUMP_DIR=${DUMP_DIR:-/srv/vzdump}
 DUMP_IMAGES=${DUMP_IMAGES:-no}
 LIVE_BACKUP=${LIVE_BACKUP:-no}
 FREEZE=${FREEZE:-no}

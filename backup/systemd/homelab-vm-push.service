@@ -6,9 +6,9 @@ After=network-online.target
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/homelab/backup
-# Quellpfade MUESSEN zu homelab-vm-dump.service passen (dieselbe LV /srv/backup).
-Environment=CONF_DIR=/srv/backup/libvirt-config
-Environment=DUMP_DIR=/srv/backup/vzdump
+# Quellpfade MUESSEN zu homelab-vm-dump.service passen.
+Environment=CONF_DIR=/srv/vm-backups/libvirt-config
+Environment=DUMP_DIR=/srv/vzdump
 # Ziel: dedizierter Push-User auf dem Backup-Host, dessen authorized_keys einen
 # Forced Command hat (restrict,from=<IP-KVM>,command="rrsync /mnt/hdd/vm-incoming").
 # PUSH_*_DEST sind deshalb Pfade RELATIV zu diesem rrsync-Root - absolute Pfade

@@ -40,9 +40,9 @@ env_value() {
 }
 
 S3_STAGING_DIR=${S3_STAGING_DIR:-$(env_value S3_STAGING_DIR)}
-S3_STAGING_DIR=${S3_STAGING_DIR:-/srv/backup-repos/s3}
+S3_STAGING_DIR=${S3_STAGING_DIR:-/mnt/hdd/backup-repos/s3}
 VPS_STAGING_DIR=${VPS_STAGING_DIR:-$(env_value VPS_STAGING_DIR)}
-VPS_STAGING_DIR=${VPS_STAGING_DIR:-/srv/vps-staging}
+VPS_STAGING_DIR=${VPS_STAGING_DIR:-/mnt/hdd/vps-staging}
 
 # Zeigen beide Variablen auf denselben Pfad (z. B. per ENV ueberschrieben),
 # wuerde dieselbe Serie zweimal geschrieben - der textfile collector lehnt

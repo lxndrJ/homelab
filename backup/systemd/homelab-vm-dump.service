@@ -7,8 +7,8 @@ After=libvirtd.service
 Type=oneshot
 # Pfade bei Umzug anpassen (WorkingDirectory-Praefix /srv/homelab wie in den
 # anderen Units per sed aenderbar).
-Environment=CONF_DIR=/srv/backup/libvirt-config
-Environment=DUMP_DIR=/srv/backup/vzdump
+Environment=CONF_DIR=/srv/vm-backups/libvirt-config
+Environment=DUMP_DIR=/srv/vzdump
 Environment=DUMP_IMAGES=yes
 # Live-Dumps laufender VMs per virsh backup-begin (Pull-Mode via NBD);
 # Block-Geraete (LVs/Passthrough) werden dabei uebersprungen.

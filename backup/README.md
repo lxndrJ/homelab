@@ -39,11 +39,11 @@ flowchart LR
         VMC["VM-Configs (Push vom KVM-Host + lokaler Ansible-Export)<br/>/mnt/hdd/vm-incoming/vm-backups &rarr; /data/vm-config"]
         VMS["VM-Image-Dumps<br/>/mnt/hdd/vm-incoming/vzdump (Push vom KVM-Host) &rarr; /data/vms"]
         AIO["Nextcloud AIO Borg-Repo<br/>/mnt/hdd/borg &rarr; /data/aio-borg"]
-        VPSS["VPS-Staging (Pull vom Strato-VPS)<br/>/srv/vps-staging &rarr; /data/vps-staging"]
+        VPSS["VPS-Staging (Pull vom Strato-VPS)<br/>/mnt/hdd/vps-staging &rarr; /data/vps-staging"]
     end
 
     RESTIC{{"restic im Container<br/>zwei Repos parallel"}}
-    STAGE[("lokales S3-Staging-Repo<br/>/data/s3-repo = /srv/backup-repos/s3<br/>rw, append-only, kein Prune")]
+    STAGE[("lokales S3-Staging-Repo<br/>/data/s3-repo = /mnt/hdd/backup-repos/s3<br/>rw, append-only, kein Prune")]
 
     subgraph GD["Google Drive — Remote gdrive, Pfad homelab-backups"]
         GD1["restic-Repo in der Wurzel<br/>Retention per prune.sh (KEEP_*)"]
@@ -82,7 +82,7 @@ Zwei Hosts, inventarisiert mit `monitoring/host-inventory.sh`:
 
 | Host | Rolle | Platten/Mounts | VMs |
 |---|---|---|---|
-| `thebigbang` | KVM-/libvirt-Host: `vm-dump`, `vm-push`, `qcow2-metrics` | `/` = `ubuntu-vg-ubuntu-lv` 246G (212G frei) · `/var/lib/libvirt/images` = `ubuntu-vg-vm_pool` 738G (382G frei) · `data_vg-backup_lv` 500G → **`/srv/backup`** (ein Mount für `libvirt-config/` + `vzdump/`) · `ubuntu-vg-llm_pool` 500G ungenutzt · `sda` 3.6T **per Passthrough an `nextcloud`** · `sdb`/`sdc`/`sdd` je 14.6T | `nextcloud-ubuntu24.04`, `monitor-ubuntu24.04`, `gpu-ubuntu24.04`, `storj` (running); `fedora`, `lfcs`, `win10` (shut off) |
+| `thebigbang` | KVM-/libvirt-Host: `vm-dump`, `vm-push`, `qcow2-metrics` | `/` = `ubuntu-vg-ubuntu-lv` 246G (212G frei) · `/var/lib/libvirt/images` = `ubuntu-vg-vm_pool` 738G (382G frei) · `data_vg-backup_lv` 500G (466G nutzbar) → **`/srv/vzdump`**, bereits ext4 + gemountet · `data_vg-frigate_lv` 250G ungenutzt · `data_vg` VFree 363G · `ubuntu-vg-llm_pool` 500G ungenutzt · `sda` 3.6T **per Passthrough an `nextcloud`** · `sdb`/`sdc`/`sdd` je 14.6T | `nextcloud-ubuntu24.04`, `monitor-ubuntu24.04`, `gpu-ubuntu24.04`, `storj` (running); `fedora`, `lfcs`, `win10` (shut off) |
 | `nextcloud` | App-Host **und** Backup-Host: AIO, Paperless, Immich, n8n, Traefik, OpenWebUI + `docker compose` des Backup-Stacks, Ansible-Export, Staging | `/` = `vda2` 122G (**nur 44G frei** — nichts Großes hierher) · `/mnt/ssd` = `vdb` 738G (= `data_vg-nextcloud_lv`) · `/mnt/hdd` = `vdc1` 3.6T (= Host-`sda`, 2.3T frei) | — |
 
 **Konsequenzen gegenüber den ursprünglichen `.env.example`-Defaults:**
@@ -98,67 +98,61 @@ Zwei Hosts, inventarisiert mit `monitoring/host-inventory.sh`:
 
 ### Einrichtung auf `thebigbang` (KVM-Host)
 
-#### LVM-Layout: eine LV, ein Mount, zwei Unterverzeichnisse
+#### LVM-Layout auf `thebigbang` (Ist-Zustand 01/2027)
 
-Die VM-Configs und Image-Dumps entstehen **auf dem KVM-Host** — die Backup-HDD kann er nicht nutzen, sie hängt per Passthrough exklusiv in `nextcloud`. Deshalb bekommt `data_vg-backup_lv` ein Dateisystem und wird **einmal** gemountet; Configs und Dumps liegen als zwei Unterverzeichnisse darin:
+Zwei Volume Groups auf je einer NVMe. Für den Backup-Job ist die Aufteilung günstig: die Dumps **lesen** von der VM-Platte und **schreiben** auf die andere.
 
-| Pfad auf `thebigbang` | Inhalt | Typische Größe |
-|---|---|---|
-| `/srv/backup/libvirt-config` | `CONF_DIR`: VM-XMLs, `nvram/`, `pools/`, `lvm/`, `etc-libvirt-qemu` (wird `chmod 700`) | KB bis MB |
-| `/srv/backup/vzdump` | `DUMP_DIR`: qcow2-Image-Dumps, während des Laufs zusätzlich `scratch-<vm>/` und `*.partial` | bis zu mehreren 100 GB |
+| VG (PV) | LV | Größe | Mount | Rolle |
+|---|---|---|---|---|
+| `ubuntu-vg` (nvme mit `/boot`) | `ubuntu-lv` | 250G (212G frei) | `/` | System; hier liegt auch `/srv/vm-backups` (nur Configs, MB-Bereich) |
+| `ubuntu-vg` | `vm_pool` | 750G (380G frei) | `/var/lib/libvirt/images` | **live VM-Disks** — hier gehören keine Dumps hin |
+| `ubuntu-vg` | `llm_pool` | 500G | — | reserviert, unangetastet |
+| `data_vg` (zweite NVMe) | `nextcloud_lv` | 750G | — (Passthrough → `nextcloud:/mnt/ssd`) | Daten der nextcloud-VM |
+| `data_vg` | `frigate_lv` | 250G | — | reserviert, unangetastet |
+| `data_vg` | **`backup_lv`** | 500G (466G nutzbar) | **`/srv/vzdump`** | `DUMP_DIR`: qcow2-Image-Dumps — bereits ext4 und gemountet |
+| `data_vg` | VFree | 363G | — | Reserve zum Vergrößern von `backup_lv` |
 
-**Ein Mount statt zwei** (früher `/srv/vm-backups` auf der Root-LV + `/srv/vzdump` auf der LV): ein fstab-Eintrag, nichts auf der Root-LV, und der Push hat eine gemeinsame Wurzel. `libvirt-vm-backup.sh`, `homelab-vm-dump.service` und `homelab-vm-push.service` sind auf diese Pfade umgestellt.
+**`CONF_DIR` und `DUMP_DIR` liegen bewusst auf verschiedenen Dateisystemen** (`/srv/vm-backups/libvirt-config` auf `/`, `/srv/vzdump` auf `backup_lv`): Läuft die Dump-LV voll, bricht nur der Image-Dump ab — der XML-/NVRAM-/LVM-Export läuft weiter. Seit dem Push-Modell schreibt außerdem niemand mehr von `nextcloud` in diese Verzeichnisse (der Ansible-Export bleibt lokal auf dem Backup-Host), der frühere Grund für einen gemeinsamen `rw`-Export ist damit entfallen.
 
-**Größe vor `mkfs` festlegen** — danach geht Vergrößern nur noch online (`lvextend` + `resize2fs`), davor ist es kostenlos:
+**Dumps gehören nicht in `vm_pool`.** `vm_pool` trägt die laufenden VM-Disks: Läuft es voll, bekommen **alle VMs** I/O-Fehler statt nur der Backup-Job, und der Dump würde sich Lese-/Schreib-I/O mit den VMs auf derselben NVMe teilen. `vm_pool` zu vergrößern ist nur sinnvoll, wenn die **VMs** selbst Platz brauchen — nicht als Ablage für Dumps.
+
+**Platzbedarf:** Während eines Laufs liegen der alte Dump und die neue `*.partial`-Datei derselben VM gleichzeitig auf der LV → **Summe der Dump-Größen × 2** einplanen. Erst messen, dann entscheiden:
 
 ```bash
-sudo vgs data_vg                          # VFree = freie Extents in der VG
-sudo lvs -o lv_name,lv_size,lv_attr data_vg
+# 1. Wie gross waeren die Dumps? (durchgereichte Blockgeraete/Passthrough-Disks
+#    ueberspringt libvirt-vm-backup.sh - die 14.6T-Platten von storj zaehlen NICHT mit)
+for d in nextcloud-ubuntu24.04 monitor-ubuntu24.04 gpu-ubuntu24.04 storj; do
+  echo "== $d"; sudo virsh domblklist "$d" --details
+done
+sudo vgs data_vg                                    # VFree = 363G
+
+# 2. Falls noetig: backup_lv ONLINE vergroessern (-r macht resize2fs gleich mit).
+#    Unkritisch, weil die LV leer und dediziert ist. Danach ~113G VFree in data_vg.
+sudo lvextend -r -L +250G /dev/data_vg/backup_lv
+sudo df -h /srv/vzdump && sudo vgs data_vg
 ```
 
-Faustregel: **Summe der Dump-Größen × 2**, weil während eines Laufs der alte Dump und die neue `*.partial`-Datei derselben VM gleichzeitig auf der Platte liegen. Geschätzt für `nextcloud-ubuntu24.04` (74G belegt → ~40–70G Dump), `monitor-ubuntu24.04`, `gpu-ubuntu24.04`, `storj`: 150–300G. Durchgereichte Blockgeräte (die 14.6T-Platten von `storj`) **überspringt** `libvirt-vm-backup.sh`, die zählen also nicht mit. Die vorhandenen 500G passen; `VFree` in `data_vg` wäre die Reserve zum Vergrößern.
+**fstab prüfen:** Der Mount von `backup_lv` existiert bereits — er muss über den **LVM-Pfad oder die UUID** laufen, nicht über `/dev/nvme*`. Die NVMe-Namen haben zwischen zwei Inventar-Läufen getauscht (`nvme0n1` ↔ `nvme1n1`), was `/dev/nvmeX`-Einträge unbrauchbar macht:
 
 ```bash
-# 1. LV aktivieren, bei Bedarf vergroessern (VOR mkfs), dann formatieren.
-#    -T largefile4 = eine Inode pro 4 MB statt pro 16 KB: bei wenigen sehr
-#    grossen Dateien (qcow2-Dumps) spart das Platz und beschleunigt mkfs.
+grep vzdump /etc/fstab
+# gut:   /dev/data_vg/backup_lv /srv/vzdump ext4 defaults,nofail,noatime 0 2
+# besser: UUID=ceae5158-656e-4714-8420-f01c2ec985ad /srv/vzdump ext4 defaults,nofail,noatime 0 2
+findmnt /srv/vzdump
+```
+
+Falls die LV auf einem frischen Host noch nicht formatiert/gemountet ist (Ersteinrichtung):
+
+```bash
 sudo lvchange -ay data_vg/backup_lv
-sudo vgs data_vg                                  # VFree vorhanden? dann:
-# sudo lvextend -L +250G /dev/data_vg/backup_lv    # (oder -l +100%FREE, wenn
-#                                                   #  data_vg nichts mehr braucht)
-sudo mkfs.ext4 -T largefile4 -L vmbackup /dev/data_vg/backup_lv
-
-# 2. Ein Mount fuer beide Verzeichnisse. noatime: viele grosse Dateien, keine
-#    Lesezugriffszeiten noetig. nofail: Boot haengt nicht, falls die LV fehlt.
-sudo mkdir -p /srv/backup/libvirt-config /srv/backup/vzdump
-echo '/dev/data_vg/backup_lv /srv/backup ext4 defaults,nofail,noatime 0 2' | sudo tee -a /etc/fstab
-sudo mount -a && df -h /srv/backup
-
-# 3. Repo + Units. DOMAINS und die Pfade stimmen bereits; PUSH_TARGET muss auf
-#    den echten Backup-Host zeigen (Hostname muss aufloesbar sein, sonst IP).
-sudo apt install -y rsync
-sudo git clone https://github.com/lxndrJ/homelab /srv/homelab
-sudo cp /srv/homelab/backup/systemd/homelab-vm-dump.service \
-        /srv/homelab/backup/systemd/homelab-vm-dump.timer \
-        /srv/homelab/backup/systemd/homelab-vm-push.service \
-        /srv/homelab/backup/systemd/homelab-vm-push.timer /etc/systemd/system/
-sudo sed -i 's|/srv/homelab|/srv/homelab|' /etc/systemd/system/homelab-vm-*.service  # nur bei anderem Repo-Pfad
-sudo systemctl daemon-reload
-sudo systemctl enable --now homelab-vm-dump.timer homelab-vm-push.timer
-
-# 4. Einmal manuell testen: erst Dump, dann Push
-sudo systemctl start homelab-vm-dump.service
-ls -l /srv/backup/libvirt-config /srv/backup/vzdump   # XMLs, pools/, nvram/, lvm/, qcow2 - KEINE *.partial
-sudo systemctl start homelab-vm-push.service
-journalctl -u homelab-vm-push.service -n 40 --no-pager
-
-# 5. Metriken: node_exporter-Paket (textfile-Dir kommt mit) + qcow2-metrics-Cron
-sudo mkdir -p /var/lib/prometheus/node-exporter
-# /etc/cron.d/qcow2-metrics:
-# */15 * * * * root /srv/homelab/backup/monitoring/qcow2-metrics.sh >> /var/log/qcow2-metrics.log 2>&1
+sudo vgs data_vg                                   # vorher groesse waehlen, nach mkfs nur noch online moeglich
+sudo mkfs.ext4 -T largefile4 -L vzdump /dev/data_vg/backup_lv   # largefile4: eine Inode pro 4 MB
+sudo mkdir -p /srv/vzdump /srv/vm-backups/libvirt-config
+echo '/dev/data_vg/backup_lv /srv/vzdump ext4 defaults,nofail,noatime 0 2' | sudo tee -a /etc/fstab
+sudo mount -a && df -h /srv/vzdump
 ```
 
-`llm_pool` (500G, ungemountet) und `frigate_lv` (250G, ungemountet) bleiben unangetastet — sie sind für andere Workloads reserviert. `HostPoolFillingUp`/`HostPoolCritical` überwachen `/var/lib/libvirt/images` **und** `/srv/backup`.
+`noatime` (viele große Dateien, keine Lesezugriffszeiten nötig) und `nofail` (Boot hängt nicht, falls die LV fehlt) sind die sinnvollen Optionen. `HostPoolFillingUp`/`HostPoolCritical` überwachen `/var/lib/libvirt/images` **und** `/srv/vzdump`.
 
 #### VM-Daten auf den Backup-Host schieben (Push statt NFS)
 
@@ -366,17 +360,17 @@ sudo sed -i 's|/srv/homelab|/DEIN/PFAD/homelab|' /etc/systemd/system/homelab-*.s
 | Host | braucht vom Repo | zusätzlich auf dem Host |
 |---|---|---|
 | **Backup-Host** (Docker-VM) | komplettes Repo: `backup/` (Compose, Skripte, Units, Monitoring) und `ansible/` (Config-Export) | Docker + Compose, `flock` (util-linux), node_exporter mit textfile-Collector, `rsync` (Ziel des VM-Push), Push-User `vmpush` + `rrsync`, Backup-HDD per Passthrough, echte `.env` + Secrets |
-| **KVM-/libvirt-Host** | `backup/scripts/libvirt-vm-backup.sh` + `vm-push.sh`, `backup/systemd/homelab-vm-{dump,push}.*`, `backup/monitoring/qcow2-metrics.sh` | `virsh`/`qemu-img`, `rsync` + SSH-Key für den Push, LV `/srv/backup` für `CONF_DIR` (`libvirt-config/`) und `DUMP_DIR` (`vzdump/`), `IMAGES_DIR=/var/lib/libvirt/images` |
+| **KVM-/libvirt-Host** | `backup/scripts/libvirt-vm-backup.sh` + `vm-push.sh`, `backup/systemd/homelab-vm-{dump,push}.*`, `backup/monitoring/qcow2-metrics.sh` | `virsh`/`qemu-img`, `rsync` + SSH-Key für den Push, LV `data_vg-backup_lv` → `/srv/vzdump` für `DUMP_DIR`, `/srv/vm-backups/libvirt-config` (auf `/`) für `CONF_DIR`, `IMAGES_DIR=/var/lib/libvirt/images` |
 | **nextcloud-VM** | nichts | AIO-Borg-Backup schreibt auf die HDD; Uhrzeit so wählen, dass der Lauf **vor 02:00 fertig** ist |
 | **Strato-VPS** | nichts (Pull-Modell!) | nur `authorized_keys` mit `restrict`/`from=` für den Backup-Host, siehe `ssh/README.md` — dort liegen **keine** Backup-Credentials |
 
-**Topologie-Falle:** Die Backup-HDD hängt exklusiv per Passthrough in der VM `nextcloud` (Host-`sda` → dort `/mnt/hdd`), der KVM-Host `thebigbang` kann nicht direkt darauf schreiben. `CONF_DIR` und `DUMP_DIR` liegen deshalb auf einer **eigenen LV des KVM-Hosts** (`data_vg-backup_lv` → `/srv/backup/{libvirt-config,vzdump}`, nicht auf der Backup-HDD) und werden per **`vm-push.sh` (rsync/SSH)** auf den Backup-Host geschoben — **nicht per NFS**: `nextcloud` ist der internet-exponierte App-Host und soll keinen `rw`+`no_root_squash`-Zugriff auf den Hypervisor haben. Der Ansible-Export läuft auf dem Backup-Host und schreibt per `delegate_to: localhost` in `<VM_CONFIG_DIR>/ansible`, also **neben** das gepushte `libvirt-config/`. Beide landen in einem Verzeichnisbaum, den `backup.sh` als `/data/vm-config` sichert (getrennte Unterordner, kein Überschreiben; `rsync --delete` wirkt nur innerhalb der Push-Ziele, nie auf den Elternordner). Ist-Zustand, Platten und die Einrichtungsbefehle beider Hosts: Abschnitt „Topologie dieses Homelabs".
+**Topologie-Falle:** Die Backup-HDD hängt exklusiv per Passthrough in der VM `nextcloud` (Host-`sda` → dort `/mnt/hdd`), der KVM-Host `thebigbang` kann nicht direkt darauf schreiben. `DUMP_DIR` liegt deshalb auf einer **eigenen LV des KVM-Hosts** (`data_vg-backup_lv` → `/srv/vzdump`, nicht auf der Backup-HDD und nicht in `vm_pool` bei den live VM-Disks), `CONF_DIR` als normales Verzeichnis auf `/` und werden per **`vm-push.sh` (rsync/SSH)** auf den Backup-Host geschoben — **nicht per NFS**: `nextcloud` ist der internet-exponierte App-Host und soll keinen `rw`+`no_root_squash`-Zugriff auf den Hypervisor haben. Der Ansible-Export läuft auf dem Backup-Host und schreibt per `delegate_to: localhost` in `<VM_CONFIG_DIR>/ansible`, also **neben** das gepushte `libvirt-config/`. Beide landen in einem Verzeichnisbaum, den `backup.sh` als `/data/vm-config` sichert (getrennte Unterordner, kein Überschreiben; `rsync --delete` wirkt nur innerhalb der Push-Ziele, nie auf den Elternordner). Ist-Zustand, Platten und die Einrichtungsbefehle beider Hosts: Abschnitt „Topologie dieses Homelabs".
 
 **Host-Verzeichnisse vor dem ersten `docker compose`-Aufruf anlegen bzw. mounten.** Fehlende Bind-Mount-Quellen legt Docker selbst an — leer und root-gehörig. Das sieht aus wie eine vorhandene Quelle und endet seit dem `<tag>-empty`-Guard als fehlgeschlagener Lauf (besser als still, aber vermeidbar):
 
 ```bash
 # Staging/Restore (Pfade aus der .env, Beispiele = Defaults aus .env.example)
-sudo mkdir -p /srv/backup-repos/s3 /srv/vps-staging /srv/restore
+sudo mkdir -p /mnt/hdd/backup-repos/s3 /mnt/hdd/vps-staging /mnt/hdd/restore/tmp
 
 # Quellen muessen MOUNTS sein, nicht nur existieren:
 mountpoint /mnt/aio-backup /srv/immich /srv/vm-backups /srv/vzdump /opt/paperless /opt/n8n /opt/traefik
@@ -406,7 +400,7 @@ docker compose run --rm backup /scripts/init.sh
 **Reihenfolge einhalten** — die Buckets müssen *vor* dem ersten Upload existieren und gehärtet sein, sonst landen Objekte ohne Object Lock/Default-Retention im Bucket und sind danach nicht mehr geschützt:
 
 1. Repo clonen (`/srv/homelab`), `.env` aus `.env.example` anlegen und Pfade/Ziel-Schalter setzen, `config/restic-password` + `config/rclone.conf` erzeugen (`chmod 600`).
-2. Host-Verzeichnisse anlegen (siehe oben), auf dem KVM-Host die LV `/srv/backup` einrichten, und den Push-Zugang bauen (`vmpush` + `rrsync` auf `nextcloud`, Push-Key auf `thebigbang`).
+2. Host-Verzeichnisse anlegen (siehe oben), auf dem KVM-Host `/srv/vzdump` (LV `backup_lv`) und `/srv/vm-backups/libvirt-config` bereitstellen, und den Push-Zugang bauen (`vmpush` + `rrsync` auf `nextcloud`, Push-Key auf `thebigbang`).
 3. **Beide S3-Buckets anlegen und härten**: Object Lock bei der Erstellung, `DefaultRetention` COMPLIANCE 30 Tage, Lifecycle-Regel, Smoke-Test mit `--version-id` → Abschnitt „S3-Bucket härten". Geht nur per `mc` oder AWS CLI, **nicht** über die Hetzner Console.
 4. App-seitige Backups einrichten: Immich Database Dump Settings (02:00, keep 30), Paperless-`document_exporter` per Host-Cron (01:00), AIO-Borg-Uhrzeit (fertig vor 02:00).
 5. `docker compose build` und `docker compose run --rm backup /scripts/init.sh` (Remotes + Repos).
@@ -752,7 +746,7 @@ sudo systemctl enable --now homelab-vm-dump.timer
 Cron-Alternative: `30 0 * * * root CONF_DIR=/srv/vm-backups/libvirt-config DUMP_DIR=/srv/vzdump DUMP_IMAGES=no /srv/homelab/backup/scripts/libvirt-vm-backup.sh >> /var/log/libvirt-vm-backup.log 2>&1`
 
 - `DOMAINS` leer = alle VMs; sonst Liste von Domain-Namen. Gilt für XML-Export **und** Image-Dumps.
-- `DUMP_DIR` auf eine eigene LV legen (`data_vg-backup_lv` → `/srv/backup/vzdump`), **nicht** auf die Backup-HDD: Die hängt per Passthrough exklusiv in der Backup-VM, der Host kann nicht direkt darauf schreiben. Auf den Backup-Host kommen Configs und Dumps per `vm-push.sh` (rsync/SSH), nicht per NFS.
+- `DUMP_DIR` auf eine eigene LV legen (`data_vg-backup_lv` → `/srv/vzdump`) — **nicht** in `vm_pool` (live VM-Disks), **nicht** auf die Backup-HDD: Die hängt per Passthrough exklusiv in der Backup-VM, der Host kann nicht direkt darauf schreiben. Auf den Backup-Host kommen Configs und Dumps per `vm-push.sh` (rsync/SSH), nicht per NFS.
 - Block-Geräte (LVs, durchgereichte Disks wie Storj-Platten) werden beim Image-Dump immer übersprungen — gestoppt wie live. File-basierte Root-Disks (qcow2) werden gedumpt.
 - Restore einer VM-Definition: `virsh define <vm>.xml`; Disk-Image zurückkopieren und in der XML auf den Pfad zeigen lassen.
 - Die Exporte landen in **beiden** restic-Repos (S3 + GDrive); das lokale S3-Repo wird per `rclone copy` nach Hetzner S3 kopiert.
@@ -845,7 +839,7 @@ Die Backup-Metrik wird erst nach einem erfolgreichen Lauf **aller aktivierten Zi
 | `BackupMaintenanceTooOld` | `journalctl -u homelab-backup-maintenance.service -n 200` | GDrive-Prune bricht ab (Token abgelaufen, Repo gelockt, `flock` hängt an einem anderen Lauf) → das GDrive-Repo wächst. Bei `BACKUP_TARGET_GDRIVE=no` beendet `prune.sh` sich erfolgreich (stiller Skip), die Metrik wird also weiter geschrieben und der Alert feuert **nicht** |
 | `RestoreCheckTooOld` | `journalctl -u homelab-backup-restore-check.service -n 300`, Log nach `restore check finished WITH FAILURES` | Je nach Name in der Failure-Liste: `restore-gdrive` (restic-Lock/Token/Repo) oder `restore-gdrive-empty` (Restore lieferte keine Dateien), `offsite-s3-restic`/`offsite-aio-borg-s3`/`offsite-aio-borg-gdrive`/`offsite-vps-s3` (Offsite-Kopie unvollständig = ein Upload-Lauf hat nicht alles kopiert), `aio-borg`/`aio-borg-empty` (Borg-Repo fehlt oder Mount leer), `s3-sample-nodata` (lokales S3-Repo ohne `data/`), `s3-byte-check` (Objekt ließ sich nicht aus S3 lesen **oder** sha256 weicht ab — Datenkorruption!), `immich-crypt-listing`/`immich-crypt-readback` (crypt-Passwörter, Dump-Pfad oder Lesezugriff) |
 | `VpsBackupTooOld` | `journalctl -u homelab-vps-backup.service -n 200` auf dem Backup-Host, Log nach `vps backup finished WITH FAILURES` | Failure-Namen: `umami-dump` (SSH/`docker exec` auf dem VPS, Container-Name geändert), `rsync:<pfad>` (Pfad in `VPS_STRATO_SYNC_PATHS` existiert nicht mehr), `vps-s3-copy` (S3-Key/Kontingent/Netz). Außerdem: SSH-Key/`known_hosts` in `config/ssh-vps/`, `TimeoutStartSec=2h` hat einen Hänger beendet; `VPS_STRATO_SSH` leer = Job springt still und schreibt **keine** Metrik → `VpsBackupNeverRan` |
-| `BackupStagingOutgrowsDisk` | `du -sh /srv/backup-repos/s3 /srv/vps-staging`, `df -h /srv` | Staging wächst schneller als Platte frei wird → `DUMP_IMAGES=no`, `S3_STAGING_DIR` auf eigene Platte verlegen, LV erweitern |
+| `BackupStagingOutgrowsDisk` | `du -sh /mnt/hdd/backup-repos/s3 /mnt/hdd/vps-staging`, `df -h /mnt/hdd` | Staging wächst schneller als Platte frei wird → `DUMP_IMAGES=no`, `S3_STAGING_DIR` auf eigene Platte verlegen, LV erweitern |
 | `HostPoolFillingUp` / `HostPoolCritical` | `df -h /srv`, `lvs`, `qcow2_image_size_bytes` in Grafana | Overlays mit `virt-sparsify --in-place` verkleinern (VM gestoppt), altes Basis-Image löschen, LV erweitern |
 
 ### qcow2/Overlay-Grössen
@@ -987,7 +981,7 @@ Fehlerverhalten wie bei `backup.sh`: Jede Prüfung meldet ihren Fehler einzeln (
 ```bash
 cd /srv/homelab/backup
 docker compose run --rm backup /scripts/restore.sh s3 latest /restore
-ls -la /srv/restore/data/            # RESTORE_DIR aus der .env
+ls -la /mnt/hdd/restore/data/        # RESTORE_DIR aus der .env
 docker compose run --rm backup /scripts/restore.sh s3 latest /restore /data/traefik
 ```
 

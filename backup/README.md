@@ -216,7 +216,11 @@ Sicherheit: gelöscht wird **ausschließlich nach `rsync`-Exit 0**, und nur der 
 # rrsync-Root: bewusst EIN eigenes Verzeichnis, nicht /mnt/hdd - der Push-Key
 # darf nicht in immich-library, das Borg-Repo oder das Staging schreiben koennen.
 sudo mkdir -p /mnt/hdd/vm-incoming/vm-backups/libvirt-config /mnt/hdd/vm-incoming/vzdump
-sudo useradd --system --home /mnt/hdd/vm-incoming --shell /usr/sbin/nologin vmpush
+# Push-User. Shell MUSS /bin/sh sein (nicht nologin!): sshd fuehrt den Forced
+# Command als 'shell -c "rrsync ..."' aus - nologin fuehrt prinzipiell nichts
+# aus und meldet nur 'This account is currently not available.'. Der Schutz
+# vor interaktivem Login kommt von restrict (kein PTY) + from= + Forced Command.
+sudo useradd --system --home /mnt/hdd/vm-incoming --shell /bin/sh vmpush
 sudo chown -R vmpush:vmpush /mnt/hdd/vm-incoming
 sudo chmod 700 /mnt/hdd/vm-incoming
 
@@ -246,7 +250,13 @@ Im Container werden daraus `/data/vm-config` und `/data/vms`. Die Push-Ziele in 
 ```bash
 sudo ssh-keygen -t ed25519 -f /root/.ssh/id_ed25519_vmpush -N '' -C 'vm-push@thebigbang'
 ssh-keyscan -H <IP-NEXTCLOUD> | sudo tee -a /root/.ssh/known_hosts   # StrictHostKeyChecking=yes
-sudo ssh -i /root/.ssh/id_ed25519_vmpush vmpush@<IP-NEXTCLOUD> true  # muss ohne Passwort klappen
+sudo ssh -i /root/.ssh/id_ed25519_vmpush vmpush@<IP-NEXTCLOUD> true
+#   Erwartet: eine rrsync-Abweisung ('true' ist kein rsync-Kommando) - das ist
+#   der Beweis, dass Auth + Forced Command funktionieren. Permission denied
+#   (publickey) waere dagegen Key/from=/Rechte-kaputt. Echter Beweis per Testdatei:
+echo ok | sudo tee /tmp/push-test.txt
+sudo rsync -av -e 'ssh -i /root/.ssh/id_ed25519_vmpush' /tmp/push-test.txt vmpush@<IP-NEXTCLOUD>:vzdump/
+#   auf nextcloud: ls -l /mnt/hdd/vm-incoming/vzdump/push-test.txt, danach rm
 ```
 
 **Verifikation:**
@@ -265,6 +275,7 @@ cat /var/lib/prometheus/node-exporter/homelab-vm-push.prom              # Metrik
 | Symptom | Ursache / Fix |
 |---|---|
 | `Permission denied (publickey)` | `authorized_keys`-Besitzer/Rechte (`vmpush`, 700/600), `from=<IP>` passt nicht, Key nicht eingetragen |
+| `This account is currently not available.` | `vmpush` hat `/usr/sbin/nologin` als Login-Shell: sshd führt den Forced Command **über die Login-Shell** aus (`shell -c …`), nologin führt nichts aus. Fix: `sudo usermod --shell /bin/sh vmpush` — der Schutz vor interaktivem Login kommt von `restrict` (kein PTY) + `from=` + Forced Command, nicht vom Shell-Eintrag |
 | `rrsync: command not found` / `Badly quoted command` | Pfad im `command="…"` stimmt nicht — `command -v rrsync` bzw. `/usr/share/doc/rsync/support/rrsync` prüfen |
 | `rsync: ... outside module` / Zugriff verweigert | `PUSH_*_DEST` liegt außerhalb des `rrsync`-Roots (absolute Pfade oder `..` sind tabu) |
 | Push grün, aber `vm-push-stale` im Backup-Lauf | `VM_CONFIG_DIR`/`VM_BACKUP_DIR` zeigen nicht auf die Push-Ziele, oder `rsync -a` wurde ohne Zeiterhalt konfiguriert |

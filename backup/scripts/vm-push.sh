@@ -16,7 +16,9 @@
 #
 # Einrichtung auf dem Backup-Host: backup/ssh/README.md, Abschnitt
 # "VM-Push (KVM-Host -> Backup-Host)". Kurzform:
-#   useradd --home /mnt/hdd/vm-incoming --shell /usr/sbin/nologin vmpush
+#   useradd --home /mnt/hdd/vm-incoming --shell /bin/sh vmpush
+#     (NICHT nologin: sshd fuehrt den Forced Command als 'shell -c' aus, und
+#      nologin fuehrt nichts aus -> 'This account is currently not available.')
 #   authorized_keys: restrict,from=<IP-KVM>,command="rrsync /mnt/hdd/vm-incoming" <pubkey>
 # und PUSH_TARGET/PUSH_*_DEST passend zu diesem rrsync-Pfad.
 set -eu

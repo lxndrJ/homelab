@@ -72,13 +72,14 @@ aktuell halten (`ssh-keyscan`, siehe ansible/README.md).
 
 `vm-push.sh` läuft auf dem KVM-Host (`thebigbang`) und schiebt VM-Configs + Image-Dumps per `rsync` auf den Backup-Host (`nextcloud`) — **Push statt NFS-Pull**, damit der internet-exponierte App-Host keinen `rw`+`no_root_squash`-Zugriff auf den Hypervisor braucht (Begründung: `../README.md`, „VM-Daten auf den Backup-Host schieben").
 
-Aufbau: dedizierter User `vmpush` **ohne Shell** auf dem Backup-Host, `authorized_keys` mit `restrict`, `from=<IP-KVM-HOST>` und einem **Forced Command** (`rrsync`), der rsync auf ein einziges Wurzelverzeichnis begrenzt.
+Aufbau: dedizierter User `vmpush` **ohne interaktiven Zugang** auf dem Backup-Host, `authorized_keys` mit `restrict`, `from=<IP-KVM-HOST>` und einem **Forced Command** (`rrsync`), der rsync auf ein einziges Wurzelverzeichnis begrenzt. Die Shell muss eine **echte** Shell (`/bin/sh`) sein: sshd führt den Forced Command als `shell -c …` aus — `/usr/sbin/nologin` führt prinzipiell nichts aus und quittiert jeden Login mit „This account is currently not available.“. Der Schutz kommt aus `restrict` (kein PTY → keine interaktive Shell) + `from=` + Forced Command, **nicht** aus dem Shell-Eintrag.
 
 ```bash
 # --- auf dem Backup-Host (nextcloud) ---
 sudo apt install -y rsync
 sudo mkdir -p /mnt/hdd/vm-incoming/vm-backups/libvirt-config /mnt/hdd/vm-incoming/vzdump
-sudo useradd --system --home /mnt/hdd/vm-incoming --shell /usr/sbin/nologin vmpush
+# Shell /bin/sh, NICHT nologin (sshd fuehrt den Forced Command als shell -c aus)
+sudo useradd --system --home /mnt/hdd/vm-incoming --shell /bin/sh vmpush
 sudo chown -R vmpush:vmpush /mnt/hdd/vm-incoming && sudo chmod 700 /mnt/hdd/vm-incoming
 
 # rrsync-Pfad ermitteln (je nach Version /usr/bin/rrsync oder support-Verzeichnis)
@@ -93,12 +94,20 @@ sudo chmod 700 /mnt/hdd/vm-incoming/.ssh && sudo chmod 600 /mnt/hdd/vm-incoming/
 # --- auf dem KVM-Host (thebigbang) ---
 sudo ssh-keygen -t ed25519 -f /root/.ssh/id_ed25519_vmpush -N '' -C 'vm-push@thebigbang'
 sudo ssh-keyscan -H <IP-BACKUP-HOST> | sudo tee -a /root/.ssh/known_hosts
-# Public Key in die authorized_keys-Zeile oben einsetzen, dann testen:
-sudo ssh -i /root/.ssh/id_ed25519_vmpush vmpush@<IP-BACKUP-HOST> true   # exit 0 ohne Passwort
+# Public Key in die authorized_keys-Zeile oben einsetzen, dann testen.
+# 'true' ist KEIN rsync-Kommando - rrsync lehnt es ab (Wortlaut versions-
+# abhaengig). Genau diese Abweisung beweist: Auth + Forced Command funktionieren.
+# 'Permission denied (publickey)' waere dagegen Key/from=/Rechte-kaputt.
+sudo ssh -i /root/.ssh/id_ed25519_vmpush vmpush@<IP-BACKUP-HOST> true
+# Echter Beweis: eine Testdatei durch den Kanal schieben
+echo ok | sudo tee /tmp/push-test.txt
+sudo rsync -av -e 'ssh -i /root/.ssh/id_ed25519_vmpush' /tmp/push-test.txt vmpush@<IP-BACKUP-HOST>:vzdump/
+# auf dem Backup-Host: ls -l /mnt/hdd/vm-incoming/vzdump/push-test.txt, dann rm
 ```
 
 **Wichtig:**
-- `restrict` ersetzt `no-agent-forwarding,no-port-forwarding,no-pty,no-X11-forwarding,no-user-rc` — keine Shell, kein Forwarding.
+- `restrict` ersetzt `no-agent-forwarding,no-port-forwarding,no-pty,no-X11-forwarding,no-user-rc` — kein PTY (also keine interaktive Shell), kein Forwarding.
+- Die Login-Shell **muss `/bin/sh`** sein (nicht `nologin`): sshd führt den Forced Command als `shell -c …` aus. Jeder Login — egal was der Client anfordert — landet zwangsweise bei `rrsync /mnt/hdd/vm-incoming`.
 - `from=` begrenzt auf die LAN-IP des KVM-Hosts (zusätzlich zur Firewall).
 - Der Forced Command macht den Key **unbrauchbar für alles außer rsync in genau dieses Verzeichnis** — `PUSH_CONF_DEST`/`PUSH_DUMP_DEST` in `homelab-vm-push.service` sind deshalb **relative** Pfade innerhalb von `/mnt/hdd/vm-incoming`; absolute Pfade oder `..` lehnt `rrsync` ab.
 - Das `rrsync`-Root ist bewusst ein **eigenes** Verzeichnis und nicht `/mnt/hdd`: Der Push-Key darf nicht in `immich-library`, das Borg-Repo oder das Staging-Repo schreiben können.

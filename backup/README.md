@@ -2,6 +2,28 @@
 
 Sichert **alle Quellen** — **Immich** (Daten + DB-Dump), **Paperless, n8n, Traefik, VM-Config und VM-Dumps** — verschlüsselt per restic auf **beide Ziele**: **Google Drive** und **Hetzner S3 Object Storage**. Das **Nextcloud-AIO-Borg-Repo** wird per `rclone copy` ebenfalls auf beide Ziele kopiert. Das S3-Ziel ist mit Object Lock (COMPLIANCE) unveränderbar — die garantierte Löschsperre kommt aus der Retention, nicht aus den Zugriffsrechten (Hetzner-S3-Keys gelten standardmäßig projektweit mit Lese- und Schreibrechten; Least Privilege muss per separatem Projekt oder Bucket Policy selbst gebaut werden). Beide Ziele sind per `.env` einzeln abschaltbar.
 
+> **Schnellstart:** Der lineare Einrichtungsweg steht in [`SETUP.md`](SETUP.md) —
+> Schritt für Schritt für beide Hosts, inkl. der Install-Skripte
+> [`install/kvm-host.sh`](install/kvm-host.sh) (`thebigbang`) und
+> [`install/backup-host.sh`](install/backup-host.sh) (`nextcloud`): idempotent,
+> `-n` = Dry-Run, `-e` = Timer enablen. Sie erledigen Verzeichnisse, Units/Timer,
+> Crons und optional den Push-User `vmpush`; Secrets, `.env` und SSH-Keys bleiben
+> manuell. Diese README ist das Referenzwerk (Architektur, Entscheidungen,
+> Betrieb, Restore).
+
+## Inhalt
+
+- [Architektur](#architektur) — Datenfluss, Dual-Target, Staging
+- [Topologie dieses Homelabs](#topologie-dieses-homelabs-ist-zustand-012027) — Ist-Zustand; Einrichtung auf [`thebigbang`](#einrichtung-auf-thebigbang-kvm-host) und [`nextcloud`](#einrichtung-auf-nextcloud-app--und-backup-host); [S3-Bucket härten](#s3-bucket-härten-einmalig-object-lock-default-retention-lifecycle)
+- [Voraussetzungen](#voraussetzungen)
+- [Ersteinrichtung](#ersteinrichtung) — Repo, [Setup auf dem Backup-Host](#setup-auf-dem-backup-host), [konkrete `.env`-Werte](#konkrete-env-werte-aus-den-container-mounts-abgeleitet-stand-012027)
+- [Betrieb](#betrieb) — [Automatisierung](#automatisierung-systemd-auf-dem-docker-host), [Timeline](#timeline-wer-wann-läuft), Fehlerverhalten, Host-Inventar
+- [Golden-Image-VMs](#golden-image-vms-qcow2-overlays)
+- [Monitoring](#monitoring-prometheusgrafana) — Frische-Metriken, Alerts, Staging-Wachstum
+- [Restore](#restore) — inkl. [monatlichem Restore-Test](#restore-test-monatlich-automatisiert)
+- [Konfiguration](#konfiguration)
+- [Hinweise](#hinweise)
+
 ## Architektur
 
 ```
@@ -391,6 +413,8 @@ ls -lt /mnt/hdd/paperless/export 2>&1 | head -5
 
 ## Ersteinrichtung
 
+> Mechanische Teile (Verzeichnisse, Units/Timer, Crons, Push-User) erledigen die Install-Skripte — linearer Fahrplan: [`SETUP.md`](SETUP.md).
+
 ### Repo clonen: wo liegt was auf welchem Host
 
 `backup/` und `ansible/` sind **Ordner im Repo** — die legst du nicht an, sie kommen mit dem Clone. Selbst erstellt werden müssen nur die gitignored Echt-Dateien (`.env`, `config/rclone.conf`, `config/restic-password`, `config/ssh-vps/`, `ansible/inventory.ini`, `ansible/host_vars/*.yml`) und die Host-Verzeichnisse aus der `.env`.
@@ -683,6 +707,8 @@ Nur Vorbedingungen, ohne die gar nichts geht, brechen sofort ab (`die`): fehlend
 `restore-check.sh` nutzt dieselbe Mechanik mit eigenen Namen (`restore-gdrive`, `restore-gdrive-empty`, `offsite-*`, `s3-byte-check`, `s3-sample-nodata`, `borg-config-s3`, `borg-config-gdrive`, `immich-crypt-listing`, `immich-crypt-readback`, `aio-borg`, `aio-borg-empty`); Bedeutung je Name steht in der Störungs-Tabelle im Monitoring-Abschnitt.
 
 ### Automatisierung (systemd, auf dem Docker-Host)
+
+> Installation auch per Skript: `sudo sh backup/install/backup-host.sh [-n|-e]` (Units/Timer/Crons, idempotent; auf dem KVM-Host: `install/kvm-host.sh`) — siehe [`SETUP.md`](SETUP.md).
 
 ```bash
 sudo cp backup/systemd/homelab-backup*.{service,timer} \

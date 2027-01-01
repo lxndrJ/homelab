@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Ops-Repo für ein Homelab: POSIX-sh-Skripte, ein Ansible-Playbook, systemd-Units, Docker Compose. **Kein Anwendungscode, kein CI, keine Tests, kein Lint, kein Build.** Details stehen in `backup/README.md` und `ansible/README.md`.
+Ops-Repo für ein Homelab: POSIX-sh-Skripte, ein Ansible-Playbook, systemd-Units, Docker Compose. **Kein Anwendungscode, kein CI, keine Tests, kein Lint, kein Build.** Details stehen in `backup/README.md` (Referenz), `backup/SETUP.md` (linearer Einrichtungsfahrplan) und `ansible/README.md`.
 
 ## Drei Ausführungsumgebungen — nicht verwechseln
 
@@ -11,12 +11,14 @@ Ops-Repo für ein Homelab: POSIX-sh-Skripte, ein Ansible-Playbook, systemd-Units
 ## Änderungen verifizieren (manuell, da kein CI)
 
 ```sh
-for f in backup/scripts/*.sh backup/monitoring/*.sh; do sh -n "$f"; done
+for f in backup/scripts/*.sh backup/monitoring/*.sh backup/install/*.sh; do sh -n "$f"; done
 (cd backup && docker compose config >/dev/null)
 (cd ansible && ansible-playbook --syntax-check -i inventory.ini.example site.yml)
 python3 -m json.tool backup/monitoring/s3-lifecycle.json >/dev/null
 python3 -c 'import yaml,sys; yaml.safe_load(open("backup/monitoring/prometheus-alerts.yml")); print("alerts ok")'
 ```
+
+Für die Einrichtung gibt es `backup/SETUP.md` und die idempotenten Install-Skripte `backup/install/kvm-host.sh` / `backup/install/backup-host.sh` (POSIX-sh; `-n` Dry-Run, `-e` Timer enablen — ohne `-e` bleiben Timer aus, weil die Erstläufe manuell sind). Sie kopieren genau die Repo-Units (Repo-Pfad ≠ `/srv/homelab` wird beim Kopieren ersetzt), schreiben Env-Overrides als Drop-in `10-install.conf` (manuelle `override.conf` bleibt unangetastet) und installieren die Crons in den Formaten, die `host-inventory.sh` greppt. **Secrets, `.env` und SSH-Keys werden nie angefasst** (`.env` nur gelesen; `vmpush` nur mit `PUSH_PUBKEY`/`PUSH_FROM_IP`, Login-Shell `/bin/sh`). Änderungen an Units, Cron-Formaten oder Pfaden in den Skripten mitziehen.
 
 shellcheck ist im Repo nicht konfiguriert. `docker compose config` braucht Docker-Berechtigung auf dem jeweiligen Host; die YAML-/JSON-Prüfungen oben sind der Ersatz, wenn `docker` nicht verfügbar ist.
 

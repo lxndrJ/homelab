@@ -171,6 +171,14 @@ sudo mount -a && df -h /srv/vzdump
 
 Lokal schreiben (`.partial` + atomarer Rename) und dann `rsync` (Checksummen, Resume, `--delete` auf den Spiegel) ist prüfbar und wiederholbar. `rsync` ohne `--inplace` schreibt zudem Temp-Dateien und benennt um — ein gleichzeitig lesender Backup-Lauf sieht nie eine halbe Datei.
 
+**Warum nicht virtiofs?** virtiofs (host → guest, `<filesystem type='mount' accessmode='passthrough'>`) wäre technisch der eleganteste Mount: kein Netzwerk-Dienst, und `passthrough` löst das `chmod 700`-Problem von `CONF_DIR` ohne jede `root_squash`-Diskussion (virtiofsd läuft als root, der Backup-Container auch). Als **Transportweg für den primären Backup-Pfad** scheidet es trotzdem aus:
+
+1. **Kaltstart der VM.** virtiofs braucht `<memoryBacking><source type='memfd'/><access mode='shared'/></memoryBacking>`, und das lässt sich an einer laufenden VM nicht ändern → `nextcloud` (AIO, Immich, Paperless, n8n und **Traefik** als Reverse Proxy für alles) müsste neu definiert und kalt gestartet werden. Ohne `<source type='memfd'/>` fällt libvirt auf `memory-backend-file` zurück und legt eine Datei in **Größe des VM-RAM** unter `/var/lib/libvirt/qemu/ram` an — auf der Root-LV, nicht im RAM.
+2. **Laufzeit-Abhängigkeit des primären Pfads.** restic liest während des mehrstündigen Laufs über das Share. Hängt oder stirbt `virtiofsd`, bekommt der Backup-Lauf ESTALE/hung tasks — dann ist der **gesamte** Lauf betroffen, nicht nur das Tag `vms`. Das widerspricht dem Grundprinzip des Stacks (Einzelfehler dürfen die übrigen Ziele nicht blockieren). Beim Push liest `backup.sh` lokale Pfade; ein Problem auf dem KVM-Host kostet höchstens die Frische einer Quelle (`vm-push-stale`).
+3. **Nur eine Kopie.** Fällt die Dump-LV weg oder wird sie neu aufgebaut, ist auch der Vortagsstand weg. Beim Push liegt die vorige Generation auf `nextcloud`.
+
+**Wann virtiofs sinnvoll ist:** für nicht-kritische, read-mostly gemeinsame Daten — z. B. LLM-Gewichte/Model-Caches aus `llm_pool` für `gpu-ubuntu24.04`, geteilte Medien, ISO-/Installationsmedien, Build-Caches. Faustregel: die Daten sind reproduzierbar, ein Hänger des Mounts blockiert keinen kritischen Job, der Export ist `<readonly/>` und auf einen engen Pfad begrenzt (`passthrough` vererbt Host-Rechte, `virtiofsd` läuft als root), und der einmalige Kaltstart der jeweiligen VM ist vertretbar. **Nicht** für den Backup-Pfad — dort bleibt es bei `vm-push.sh` (rsync/SSH).
+
 **Ablauf:** `homelab-vm-dump.timer` 00:30 → `homelab-vm-push.timer` 02:00 (wartet am gemeinsamen `flock /run/lock/homelab-vm-dump.lock`, falls der Dump noch läuft) → Ansible-Export 02:30 → `backup.sh` 03:00 liest **lokale** Pfade auf `nextcloud`.
 
 **Einrichtung auf `nextcloud`** (Push-User + Zielverzeichnis, Vorlagen in `ssh/README.md`):

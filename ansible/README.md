@@ -53,7 +53,7 @@ Die Unit schreibt nach einem erfolgreichen Lauf `ansible_export_last_success_tim
 
 ## KVM-Host selbst als Managed Node (Schicht 2 des Host-Backups)
 
-Der Hypervisor steht als Gruppe `kvm_host` in der Inventory (siehe `inventory.ini.example`); `site.yml` läuft mit `hosts: pve_vms:kvm_host` auch gegen ihn. So landen Paketliste, `/etc`, systemd-Units und cron.d des Hosts im selben Export wie die der VMs. Per `host_vars/kvm-host.yml` (Vorlage: `host_vars/kvm-host.yml.example`) zusätzlich `/etc/exports` (NFS-Shares für die Backup-VM) und `/etc/lvm` einsammeln — dort liegen die `vgcfgbackup`-Backups, die `vgcfgrestore` für einen Host-Rebuild braucht.
+Der Hypervisor steht als Gruppe `kvm_host` in der Inventory (siehe `inventory.ini.example`); `site.yml` läuft mit `hosts: pve_vms:kvm_host:vps:backup_host` auch gegen ihn. So landen Paketliste, `/etc`, systemd-Units und cron.d des Hosts im selben Export wie die der VMs. Per `host_vars/kvm-host.yml` (Vorlage: `host_vars/kvm-host.yml.example`) zusätzlich `/etc/exports` (NFS-Shares für die Backup-VM) und `/etc/lvm` einsammeln — dort liegen die `vgcfgbackup`-Backups, die `vgcfgrestore` für einen Host-Rebuild braucht.
 
 ## Hinweise
 
@@ -63,4 +63,10 @@ Der Hypervisor steht als Gruppe `kvm_host` in der Inventory (siehe `inventory.in
 - Zielzustand wäre, die VMs komplett in Ansible zu deklarieren; dieser Export ist das Sicherheitsnetz für den unmodellierten Rest.
 ## Relay-VPS (UpCloud) als Managed Node
 
-Der Relay (Traefik + WireGuard-Tunnel ins Homelab) steht als Gruppe `[vps]` in der Inventory; `site.yml` läuft mit `hosts: pve_vms:kvm_host:vps` auch gegen ihn. Kritischstes Stück: `/etc/wireguard/wg0.conf` mit den **WG-Private-Keys** — ohne sie müssen nach einem Rebuild alle Peers neu konfiguriert werden. Da der Host öffentlich erreichbar ist: **Export-User mit passwordless sudo statt root-SSH** (Vorlagen: `../backup/ssh/README.md`, `sudoers-export.example`), `known_hosts` aktuell halten. Vorlage für die Host-Vars: `host_vars/relay.yml.example` (Pfade an die reale Traefik-Installation anpassen — Docker oder nativ).
+Der Relay (Traefik + WireGuard-Tunnel ins Homelab) steht als Gruppe `[vps]` in der Inventory; `site.yml` läuft mit `hosts: pve_vms:kvm_host:vps:backup_host` auch gegen ihn. Kritischstes Stück: `/etc/wireguard/wg0.conf` mit den **WG-Private-Keys** — ohne sie müssen nach einem Rebuild alle Peers neu konfiguriert werden. Da der Host öffentlich erreichbar ist: **Export-User mit passwordless sudo statt root-SSH** (Vorlagen: `../backup/ssh/README.md`, `sudoers-export.example`), `known_hosts` aktuell halten. Vorlage für die Host-Vars: `host_vars/relay.yml.example` (Pfade an die reale Traefik-Installation anpassen — Docker oder nativ).
+
+## Backup-Host selbst als Managed Node (Gruppe `backup_host`)
+
+Der Backup-Host (VM `nextcloud-ubuntu24.04`, auf dem `ansible-playbook` und `docker compose` laufen) steht als Gruppe `[backup_host]` mit **`ansible_connection=local`** in der Inventory — kein SSH auf sich selbst. Ohne diese Gruppe wäre ausgerechnet der Host nicht im Backup, der alle anderen sichert: dort liegen `/srv/homelab` (Repo), die Compose-Projekte der Apps (AIO, Paperless, Immich, n8n, Traefik, OpenWebUI), `/etc/fstab` mit den NFS-Mounts vom KVM-Host, `/etc/cron.d` (paperless-export, staging-metrics) und `/etc/systemd/system` mit den Backup-Units.
+
+Vorlage: `host_vars/nextcloud.yml.example`. Die `compose_dirs` daraus müssen die echten Projektverzeichnisse sein — die liefert `../backup/monitoring/host-inventory.sh` im Abschnitt „Docker-Bind-Mounts der laufenden Container" (pro Container das Label `com.docker.compose.project.working_dir`). `config_dirs` bleibt leer, weil `site.yml` fstab, hosts, netplan, systemd-Units, cron.d und die Paketliste ohnehin einsammelt. `backup/config/rclone.conf` und `config/restic-password` werden **bewusst nicht** exportiert (Secrets → Passwort-Manager).

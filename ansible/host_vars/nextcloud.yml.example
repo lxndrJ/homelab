@@ -1,0 +1,43 @@
+# Beispiel-Host-Var fuer den Backup-Host selbst (Gruppe backup_host,
+# ansible_connection=local). Echte Datei als host_vars/nextcloud.yml anlegen
+# und NICHT committen (Pfade + ggf. Interna).
+#
+# Warum diese Gruppe: Auf dem Backup-Host liegen der Stack (/srv/homelab), die
+# Docker-Compose-Projekte der Apps, /etc/fstab mit den NFS-Mounts vom KVM-Host,
+# die Crons (paperless-export, staging-metrics) und die systemd-Units des
+# Backup-Stacks. Ohne diesen Export waere ausgerechnet der Host nicht im Backup,
+# der alle anderen sichert.
+#
+# Die echten Pfade liefert monitoring/host-inventory.sh auf dem Backup-Host:
+# der Abschnitt "Docker-Bind-Mounts der laufenden Container" zeigt pro Container
+# das compose-dir (Label com.docker.compose.project.working_dir) und die
+# Bind-Mount-Quellen. Genau diese Werte gehoeren hier hinein - die Liste unten
+# ist ein Platzhalter, solange das Inventar nicht gelaufen ist.
+#
+# Ist-Zustand nextcloud (01/2027): AIO-Mastercontainer, Paperless (webserver/
+# sftp/db/broker), Immich (server/ML/redis/postgres), n8n + svg-renderer,
+# Traefik, OpenWebUI.
+
+# Docker-Compose-Stapel, die komplett (inkl. .env) exportiert werden.
+# PLATZHALTER - echte Pfade aus dem Inventar uebernehmen:
+compose_dirs:
+  - /opt/traefik/
+  - /opt/immich/
+  - /opt/paperless/
+  - /opt/n8n/
+  - /opt/nextcloud-aio/
+
+# Zusaetzliche Config-Pfade. site.yml sammelt bereits /etc/fstab (dort stehen
+# die NFS-Mounts vom KVM-Host), /etc/hosts, network/netplan,
+# /etc/systemd/system (die Backup-Units), /etc/cron.d (paperless-export,
+# staging-metrics) und die Paketliste ein.
+config_dirs:
+  # Eigene CA-Zertifikate - werden von mehreren AIO-Containern nach
+  # /usr/local/share/ca-certificates gemountet und sind sonst nirgends gesichert.
+  - /home/nextcloud/cacerts
+# /etc/exports gehoert NICHT hierher: der Backup-Host ist NFS-Client, die
+# Exporte liegen auf dem KVM-Host (host_vars/kvm-host.yml.example).
+# backup/config/rclone.conf und config/restic-password werden bewusst NICHT
+# exportiert (Secrets) - sie gehoeren in den Passwort-Manager, getrennt vom Repo.
+# OpenWebUI- und SearXNG-Daten laufen als restic-Quellen (Tags open-webui und
+# searxng in backup.sh), nicht ueber den Ansible-Export.

@@ -3,14 +3,21 @@
 # Basis-Image (Golden Image) und registriert sie optional per virsh define.
 # Läuft auf dem KVM/libvirt-Host.
 #
-#   BASE_IMAGE=/srv/images/ubuntu-base-v1.qcow2 VM_NAME=dns-vm \\
-#   OVERLAY_SIZE=20G DATA_DISK_SIZE=50G XML_TEMPLATE=/srv/images/vm-template.xml \\
+#   BASE_IMAGE=/var/lib/libvirt/images/ubuntu-base-v1.qcow2 VM_NAME=dns-vm \\
+#   OVERLAY_SIZE=20G DATA_DISK_SIZE=50G \\
+#   XML_TEMPLATE=/var/lib/libvirt/images/vm-template.xml \\
 #   create-vm-from-base.sh
+#
+# Hinweis Ist-Zustand (thebigbang, 01/2027): das Overlay-/Golden-Image-Modell
+# wird derzeit NICHT genutzt - die laufenden VMs haben eigene Voll-Disks in der
+# LV ubuntu-vg-vm_pool (/var/lib/libvirt/images). Deshalb zeigt der Default auf
+# dieses Verzeichnis; ein Unterverzeichnis overlays/ wird nur gebraucht, wenn
+# das Modell eingefuehrt wird.
 set -eu
 
-BASE_IMAGE=${BASE_IMAGE:?BASE_IMAGE=/srv/images/ubuntu-base-vN.qcow2 erforderlich}
+BASE_IMAGE=${BASE_IMAGE:?BASE_IMAGE=/var/lib/libvirt/images/ubuntu-base-vN.qcow2 erforderlich}
 VM_NAME=${VM_NAME:?VM_NAME=<domain-name> erforderlich}
-OVERLAY_DIR=${OVERLAY_DIR:-/srv/images/overlays}
+OVERLAY_DIR=${OVERLAY_DIR:-/var/lib/libvirt/images/overlays}
 OVERLAY_SIZE=${OVERLAY_SIZE:-20G}
 DATA_DISK_SIZE=${DATA_DISK_SIZE:-}
 XML_TEMPLATE=${XML_TEMPLATE:-}

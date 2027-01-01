@@ -33,7 +33,7 @@ services:
       # Temporaeres Verzeichnis fuer restore.sh s3 und restore-check.sh
       # (Default /tmp = Container-Writable-Layer; fuer grosse Restores z. B.
       # /restore/tmp, das rw gemountete RESTORE_DIR).
-      RESTORE_TMP_DIR: "${RESTORE_TMP_DIR:-/tmp}"
+      RESTORE_TMP_DIR: "${RESTORE_TMP_DIR:-/restore/tmp}"
       RESTORE_CHECK_TAG: "${RESTORE_CHECK_TAG:-traefik}"
       RESTORE_CHECK_S3_PACKS: "${RESTORE_CHECK_S3_PACKS:-1}"
       RESTORE_CHECK_HEAD_BYTES: "${RESTORE_CHECK_HEAD_BYTES:-64k}"
@@ -64,15 +64,17 @@ services:
       - ${PAPERLESS_DATA:-/opt/paperless}:/data/paperless:ro
       - ${PAPERLESS_EXPORT_DIR:-/opt/paperless-export}:/data/paperless-export:ro
       - ${N8N_DATA:-/opt/n8n}:/data/n8n:ro
+      - ${OPENWEBUI_DATA:-/opt/open-webui/data}:/data/open-webui:ro
+      - ${SEARXNG_CONFIG:-/opt/searxng/core-config}:/data/searxng:ro
       - ${BAUKASTEN_QUEUE_DIR:-/data/baukasten/queue}:/data/baukasten-queue:ro
       - ${TRAEFIK_CONFIG:-/opt/traefik}:/data/traefik:ro
       - ${AIO_BORG_DIR:-/mnt/aio-backup/nextcloud-aio-borg}:/data/aio-borg:ro
       - ${VM_CONFIG_DIR:-/srv/vm-backups}:/data/vm-config:ro
       - ${VM_BACKUP_DIR:-/srv/vzdump}:/data/vms:ro
-      - ${S3_STAGING_DIR:-/srv/backup-repos/s3}:/data/s3-repo
-      - ${VPS_STAGING_DIR:-/srv/vps-staging}:/data/vps-staging
+      - ${S3_STAGING_DIR:-/mnt/hdd/backup-repos/s3}:/data/s3-repo
+      - ${VPS_STAGING_DIR:-/mnt/hdd/vps-staging}:/data/vps-staging
       - ./config/ssh-vps:/config/ssh-vps:ro
-      - ${RESTORE_DIR:-/srv/restore}:/restore
+      - ${RESTORE_DIR:-/mnt/hdd/restore}:/restore
       - restic-cache:/cache
 volumes:
   restic-cache:

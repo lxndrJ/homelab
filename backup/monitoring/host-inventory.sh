@@ -268,6 +268,10 @@ sec "Docker-Bind-Mounts der laufenden Container (echte Quellpfade fuer die .env)
 if have docker && docker ps >/dev/null 2>&1; then
   for c in $(docker ps --format '{{.Names}}' 2>/dev/null); do
     printf '\n-- %s\n' "$c"
+    # Compose-Projektverzeichnis: genau das gehoert als compose_dirs in
+    # ansible/host_vars/<backup-host>.yml (enthaelt compose.yml + .env).
+    cdir=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$c" 2>/dev/null)
+    [ -n "$cdir" ] && printf '   compose-dir: %s\n' "$cdir"
     docker inspect -f '{{range .Mounts}}   {{.Type}}  {{.Source}} -> {{.Destination}}{{if .RW}} (rw){{else}} (ro){{end}}{{"\n"}}{{end}}' "$c" 2>/dev/null
   done
 else

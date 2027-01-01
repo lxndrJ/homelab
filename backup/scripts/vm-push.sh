@@ -35,13 +35,13 @@ PUSH_CONF_DEST=${PUSH_CONF_DEST:-vm-backups/libvirt-config}
 PUSH_DUMP_DEST=${PUSH_DUMP_DEST:-vzdump}
 PUSH_DUMPS=${PUSH_DUMPS:-yes}
 # Quellen nach ERFOLGREICHEM Push leeren (nur Inhalt, nicht das Verzeichnis).
-# Split-Layout (kleine Scratch-LV backup_lv auf dem Host + eigene Ziel-LV
-# vmincoming_lv in der Backup-VM, Mount /mnt/hdd/vm-incoming): "yes" ist der
-# Normalfall, sonst passt nur die haelffte der Dump-Groesse auf den Scratch
-# (Peak im Spiegel-Modus = alte Dumps + neue .partial = 2x). Mit "no" bleibt
-# die zweite lokale Kopie auf dem Host liegen - nur noetig, wenn die LV gross
-# genug fuer 2x ist. Sicherheit: geloescht wird ausschliesslich nach rsync-
-# Exit 0; eine leere Quelle wird uebersprungen (kein sinnloser rsync-Lauf).
+# Default nein: backup_lv ist dediziert, und mit der zweiten Kopie liegen die
+# Dumps lokal auf zwei physischen Medien (Scratch-NVMe hier, Backup-HDD auf
+# dem Push-Ziel dort). "yes" macht die LV zum reinen Scratch (Peak ~1x statt
+# 2x der Dump-Groesse) - sinnvoll, wenn der Platz nicht fuer zwei Generationen
+# reicht oder die LV verkleinert werden soll.
+# Sicherheit: geloescht wird ausschliesslich nach rsync-Exit 0; eine leere
+# Quelle wird uebersprungen (kein sinnloser rsync-Lauf).
 PURGE_AFTER_PUSH=${PURGE_AFTER_PUSH:-no}
 SSH_KEY=${SSH_KEY:-/root/.ssh/id_ed25519_vmpush}
 KNOWN_HOSTS=${KNOWN_HOSTS:-/root/.ssh/known_hosts}

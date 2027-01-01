@@ -36,8 +36,8 @@ flowchart LR
         TRF["Traefik<br/>/opt/traefik &rarr; /data/traefik"]
         OWE["OpenWebUI<br/>/opt/open-webui/data &rarr; /data/open-webui"]
         SXG["SearXNG<br/>/opt/searxng/core-config &rarr; /data/searxng"]
-        VMC["VM-Configs (Push vom KVM-Host + lokaler Ansible-Export)<br/>/mnt/hdd/vm-incoming/vm-backups (eigene LV) &rarr; /data/vm-config"]
-        VMS["VM-Image-Dumps<br/>/mnt/hdd/vm-incoming/vzdump (Push vom KVM-Host, eigene LV) &rarr; /data/vms"]
+        VMC["VM-Configs (Push vom KVM-Host + lokaler Ansible-Export)<br/>/mnt/hdd/vm-incoming/vm-backups &rarr; /data/vm-config"]
+        VMS["VM-Image-Dumps<br/>/mnt/hdd/vm-incoming/vzdump (Push vom KVM-Host) &rarr; /data/vms"]
         AIO["Nextcloud AIO Borg-Repo<br/>/mnt/hdd/borg &rarr; /data/aio-borg"]
         VPSS["VPS-Staging (Pull vom Strato-VPS)<br/>/mnt/hdd/vps-staging &rarr; /data/vps-staging"]
     end
@@ -82,8 +82,8 @@ Zwei Hosts, inventarisiert mit `monitoring/host-inventory.sh`:
 
 | Host | Rolle | Platten/Mounts | VMs |
 |---|---|---|---|
-| `thebigbang` | KVM-/libvirt-Host: `vm-dump`, `vm-push`, `qcow2-metrics` | `/` = `ubuntu-vg-ubuntu-lv` 246G (212G frei) · `/var/lib/libvirt/images` = `ubuntu-vg-vm_pool` 738G (382G frei) · `data_vg-backup_lv` 500G (466G nutzbar, **Ziel: 250G Scratch**) → **`/srv/vzdump`**, bereits ext4 + gemountet · `data_vg-frigate_lv` 250G ungenutzt · Ziel: + `data_vg-vmincoming_lv` 250G (Passthrough → `nextcloud`) · `data_vg` VFree 363G · `ubuntu-vg-llm_pool` 500G ungenutzt · `sda` 3.6T **per Passthrough an `nextcloud`** · `sdb`/`sdc`/`sdd` je 14.6T | `nextcloud-ubuntu24.04`, `monitor-ubuntu24.04`, `gpu-ubuntu24.04`, `storj` (running); `fedora`, `lfcs`, `win10` (shut off) |
-| `nextcloud` | App-Host **und** Backup-Host: AIO, Paperless, Immich, n8n, Traefik, OpenWebUI + `docker compose` des Backup-Stacks, Ansible-Export, Staging | `/` = `vda2` 122G (**nur 44G frei** — nichts Großes hierher) · `/mnt/ssd` = `vdb` 738G (= `data_vg-nextcloud_lv`) · `/mnt/hdd` = `vdc1` 3.6T (= Host-`sda`, 2.3T frei) · Ziel: `/mnt/hdd/vm-incoming` = **eigene LV** `data_vg-vmincoming_lv` 250G (Passthrough, statt HDD-Verzeichnis) | — |
+| `thebigbang` | KVM-/libvirt-Host: `vm-dump`, `vm-push`, `qcow2-metrics` | `/` = `ubuntu-vg-ubuntu-lv` 246G (212G frei) · `/var/lib/libvirt/images` = `ubuntu-vg-vm_pool` 738G (382G frei) · `data_vg-backup_lv` 500G (466G nutzbar) → **`/srv/vzdump`**, bereits ext4 + gemountet · `data_vg-frigate_lv` 250G ungenutzt · `data_vg` VFree 363G · `ubuntu-vg-llm_pool` 500G ungenutzt · `sda` 3.6T **per Passthrough an `nextcloud`** · `sdb`/`sdc`/`sdd` je 14.6T | `nextcloud-ubuntu24.04`, `monitor-ubuntu24.04`, `gpu-ubuntu24.04`, `storj` (running); `fedora`, `lfcs`, `win10` (shut off) |
+| `nextcloud` | App-Host **und** Backup-Host: AIO, Paperless, Immich, n8n, Traefik, OpenWebUI + `docker compose` des Backup-Stacks, Ansible-Export, Staging | `/` = `vda2` 122G (**nur 44G frei** — nichts Großes hierher) · `/mnt/ssd` = `vdb` 738G (= `data_vg-nextcloud_lv`) · `/mnt/hdd` = `vdc1` 3.6T (= Host-`sda`, 2.3T frei) · Push-Ziel `/mnt/hdd/vm-incoming` = normales Verzeichnis auf der HDD | — |
 
 **Konsequenzen gegenüber den ursprünglichen `.env.example`-Defaults:**
 
@@ -98,7 +98,7 @@ Zwei Hosts, inventarisiert mit `monitoring/host-inventory.sh`:
 
 ### Einrichtung auf `thebigbang` (KVM-Host)
 
-#### LVM-Layout: Scratch-LV auf dem Host, Ziel-LV in der VM
+#### LVM-Layout auf `thebigbang` und Push-Ziel (Ist-Zustand 01/2027)
 
 **Ist-Zustand (01/2027):** Zwei Volume Groups auf je einer NVMe. Für den Backup-Job ist die Aufteilung günstig: die Dumps **lesen** von der VM-Platte und **schreiben** auf die andere.
 
@@ -116,29 +116,17 @@ Zwei Hosts, inventarisiert mit `monitoring/host-inventory.sh`:
 
 **Dumps gehören nicht in `vm_pool`.** `vm_pool` trägt die laufenden VM-Disks: Läuft es voll, bekommen **alle VMs** I/O-Fehler statt nur der Backup-Job, und der Dump würde sich Lese-/Schreib-I/O mit den VMs auf derselben NVMe teilen. `vm_pool` zu vergrößern ist nur sinnvoll, wenn die **VMs** selbst Platz brauchen — nicht als Ablage für Dumps.
 
-**Ziel-Layout (entschieden 01/2027): zwei dedizierte LVs in `data_vg`, je 250G.** `backup_lv` wird auf 250G verkleinert und zum **reinen Scratch** für die Dumps; das Push-Ziel bekommt eine **eigene, an die VM durchgereichte LV** statt eines Verzeichnisses auf der Backup-HDD:
+**Push-Ziel: normales Verzeichnis auf der Backup-HDD (entschieden 01/2027).** `vm-push.sh` schiebt nach `/mnt/hdd/vm-incoming` **auf der Backup-HDD** (2.3T frei) — ein einfaches Verzeichnis, keine eigene durchgereichte LV. Gründe: die HDD ist ein **zweites physisches Medium** neben der Scratch-NVMe des KVM-Hosts (mit `PURGE_AFTER_PUSH=no` liegen die Dumps damit lokal auf zwei verschiedenen Platten), es gibt kein zusätzliches Moving Part (kein `attach-device`, keine fstab in der VM, „host-seitig nie mounten"-Regeln), und bei 2.3T frei braucht es kein festes Budget. Eine eigene `vmincoming_lv` (250G, exklusiv in der VM gemountet) war erwogen und **verworfen**: Scratch und Ziel lägen auf **derselben** NVMe — ein Plattenverlust würde beide lokalen Kopien gleichzeitig kosten; der Gewinn (festes 250G-Budget, schnellere restic-Leserate von NVMe) wiegt das nicht auf. Das Wachstum auf `/mnt/hdd` beobachtet `BackupStagingOutgrowsDisk`.
 
-| LV | Größe | Mount | Rolle |
-|---|---|---|---|
-| `data_vg-backup_lv` | 500G → **250G** | `thebigbang:/srv/vzdump` | `DUMP_DIR`: Scratch für qcow2-Dumps; mit `PURGE_AFTER_PUSH=yes` nach jedem erfolgreichen Push geleert |
-| `data_vg-vmincoming_lv` (neu) | **250G** | **ausschließlich** in der VM `nextcloud`:`/mnt/hdd/vm-incoming` | Push-Ziel (`rrsync`-Root): dauerhafte lokale Kopie von Dumps + Configs. Host-seitig **nie** mounten, kein fstab-Eintrag auf dem Host |
+**Größenregel für `backup_lv` — erst `S` (Summe der Dump-Größen) messen.** Passthrough-Disks zählt der Dump nicht (weder die 14.6T-Platten von `storj` noch `nextcloud_lv`):
 
-**Ein Schreiber pro LV** — das unterscheidet das Layout von der unten ausgeschlossenen Variante „dieselbe Dump-LV an die VM durchreichen": `backup_lv` gehört exklusiv dem Host, `vmincoming_lv` exklusiv der VM, dazwischen steht rsync/SSH. Der Pfad `/mnt/hdd/vm-incoming` bleibt bewusst unverändert (die LV wird **über das frühere HDD-Verzeichnis** gemountet) — damit bleiben `rrsync`-Root, `.env`, `ansible/site.yml` (`export_root`) und die Compose-Mounts unverändert; der Name ist historisch, es ist **nicht** die Backup-HDD.
-
-**Gewonnen:** Push-Ziel und HDD-Staging (restic-Repos, Immich, Borg) können sich nicht mehr gegenseitig den Platz wegfressen — je 250G festes Budget. restic liest die Dumps um 03:00 von NVMe statt von der HDD (kürzeres Backup-Fenster), der rsync um 02:00 schreibt ebenfalls auf NVMe. Der Shrink gibt 250G an `data_vg` zurück (VFree netto unverändert 363G — Spielraum, um beide LVs später zu vergrößern). **Eingetauscht:** Scratch und Ziel liegen auf **derselben physischen NVMe** — stirbt sie, sind beide lokalen Kopien gleichzeitig weg. Die eigentlichen Backups (restic-Repos auf der HDD + offsite) betrifft das nicht; der Staging-Verlust des Tages wird gemeldet (`vm-push-stale`, `VmPushTooOld`).
-
-**Größenregel — erst `S` (Summe der Dump-Größen) messen, dann schrumpfen.** Passthrough-Disks zählt der Dump nicht (weder die 14.6T-Platten von `storj` noch `nextcloud_lv`):
-
-| Modus | Scratch-LV (Host) | Ziel-LV (VM) |
-|---|---|---|
-| `PURGE_AFTER_PUSH=no` (Spiegel) | ≥ **2S** — alter Dump und neue `.partial` liegen während des Laufs gleichzeitig auf der LV | ≥ S + 10–20 % |
-| `PURGE_AFTER_PUSH=yes` (Default des Split-Layouts) | ≥ **S** — Scratch ist nach dem Push leer. Bleibt nach einem **fehlgeschlagenen** Push etwas liegen, ist der Peak im nächsten Lauf 2S; ENOSPC trifft dann nur den Dump-Job (meldebar), nicht VMs oder Host | ≥ S + 10–20 % |
-
-Für 250G/250G heißt das: `S ≤ ~110G` robust in beiden Modi, `S ≤ ~220G` nur mit `PURGE_AFTER_PUSH=yes`. Ist `S` größer, entsprechend größer bauen — verfügbar sind VFree 363G + 250G aus dem Shrink = bis zu 613G für beide LVs zusammen.
+| Modus | Peak auf `backup_lv` (466G nutzbar) |
+|---|---|
+| `PURGE_AFTER_PUSH=no` (Default) | **2S** — alter Dump und neue `.partial`-Datei liegen während des Laufs gleichzeitig auf der LV → passt für S ≤ ~230G |
+| `PURGE_AFTER_PUSH=yes` | **S** — Scratch ist nach jedem erfolgreichen Push leer; erst nötig, wenn `S` über ~230G wächst oder `backup_lv` verkleinert werden soll |
 
 ```bash
-# Messen: Dump EINMAL laufen lassen, solange backup_lv noch 500G hat
-# (das fasst 2S bis S=250G). Unit ist installiert? Dann:
+# Messen: Dump EINMAL laufen lassen. Unit installiert? Dann:
 sudo systemctl start homelab-vm-dump.service
 # sonst manuell (LIVE_BACKUP=yes noetig - alle vier Domains laufen):
 #   sudo CONF_DIR=/srv/vm-backups/libvirt-config DUMP_DIR=/srv/vzdump \
@@ -149,61 +137,12 @@ for d in nextcloud-ubuntu24.04 monitor-ubuntu24.04 gpu-ubuntu24.04 storj; do
   echo "== $d"; sudo virsh domblklist "$d" --details
 done
 sudo vgs data_vg                                          # VFree = 363G
-```
 
-**Runbook** — Reihenfolge einhalten; der Shrink passiert am besten **jetzt**, solange `backup_lv` noch leer ist (dann ist er schnell und risikoarm):
-
-```bash
-# ===== thebigbang (KVM-Host) =====
-# 0) Timer stoppen, damit nichts ins Scratch schreibt
-sudo systemctl stop homelab-vm-dump.timer homelab-vm-push.timer
-pgrep -af qemu-img                       # kein Dump mehr aktiv?
-
-# 1) backup_lv auf 250G schrumpfen. ext4-Schrumpfen geht nur OFFLINE:
-#    umount, dann lvreduce -r (macht e2fsck + resize2fs selbst, fragt nach).
-sudo umount /srv/vzdump
-sudo lvreduce -r -L 250G /dev/data_vg/backup_lv
-sudo mount /srv/vzdump && df -h /srv/vzdump && sudo vgs data_vg
-
-# 2) Ziel-LV anlegen + formatieren (Label ist fuer die fstab in der VM).
-#    Host-seitig NIE mounten - Kontrolle: kein Eintrag in /etc/fstab!
-sudo lvcreate -L 250G -n vmincoming_lv data_vg
-sudo mkfs.ext4 -T largefile4 -L vm-incoming /dev/data_vg/vmincoming_lv
-grep vmincoming /etc/fstab               # MUSS leer sein
-
-# 3) An die VM durchreichen (Hotplug; Ziel-Buchstaben vorher aus domblklist
-#    waehlen - naechster freier Name, z. B. vdd):
-sudo virsh domblklist nextcloud-ubuntu24.04
-sudo tee /tmp/vmincoming.xml >/dev/null <<'XML'
-<disk type='block' device='disk'>
-  <driver name='qemu' type='raw' cache='none' io='native'/>
-  <source dev='/dev/data_vg/vmincoming_lv'/>
-  <target dev='vdd' bus='virtio'/>
-</disk>
-XML
-sudo virsh attach-device nextcloud-ubuntu24.04 /tmp/vmincoming.xml --live --persistent
-#    Klappt der Hotplug nicht: dieselbe XML per `sudo virsh edit nextcloud-ubuntu24.04`
-#    eintragen und die VM im Wartungsfenster neu starten (auf ihr laufen
-#    AIO/Paperless/Immich/n8n/Traefik - kein spontaner Reboot).
-sudo systemctl start homelab-vm-dump.timer homelab-vm-push.timer
-```
-
-```bash
-# ===== in der VM nextcloud =====
-lsblk -f                # neue 250G-Platte ohne Partitionen, LABEL=vm-incoming
-# Lag das vmpush-Setup schon auf der HDD? Inhalt VOR dem Mount retten, der
-# Mount ueberdeckt das alte Verzeichnis sonst unsichtbar:
-#   sudo mkdir -p /mnt/hdd-bind && sudo mount --bind /mnt/hdd /mnt/hdd-bind
-sudo mkdir -p /mnt/hdd/vm-incoming      # Mountpoint (bisher gewoehnliches HDD-Verzeichnis)
-echo 'LABEL=vm-incoming /mnt/hdd/vm-incoming ext4 defaults,nofail 0 2' | sudo tee -a /etc/fstab
-sudo mount -a && findmnt /mnt/hdd/vm-incoming
-#    Quelle MUSS /dev/mapper/data_vg-vmincoming_lv sein. systemd haengt
-#    /mnt/hdd automatisch VOR /mnt/hdd/vm-incoming (Pfad-Tiefen-Ordnung);
-#    nofail: Boot haengt nicht, falls die LV fehlt.
-#    Gerettetes zurueckholen:
-#      sudo cp -a /mnt/hdd-bind/vm-incoming/. /mnt/hdd/vm-incoming/ && sudo umount /mnt/hdd-bind
-# Danach das vmpush-Setup unten ausfuehren (User, Verzeichnisse, authorized_keys) -
-# es landet jetzt auf der LV.
+# Falls S zu gross wird: backup_lv ONLINE vergroessern (-r macht resize2fs
+# gleich mit), data_vg hat 363G VFree. Alternative vor dem Vergroessern:
+# PURGE_AFTER_PUSH=yes (Peak S statt 2S) - kostet die Zweitkopie auf dem Host.
+sudo lvextend -r -L +250G /dev/data_vg/backup_lv
+sudo df -h /srv/vzdump && sudo vgs data_vg
 ```
 
 **fstab prüfen:** Der Mount von `backup_lv` existiert bereits — er muss über den **LVM-Pfad oder die UUID** laufen, nicht über `/dev/nvme*`. Die NVMe-Namen haben zwischen zwei Inventar-Läufen getauscht (`nvme0n1` ↔ `nvme1n1`), was `/dev/nvmeX`-Einträge unbrauchbar macht:
@@ -243,7 +182,7 @@ sudo mount -a && df -h /srv/vzdump
 | **iSCSI** | dasselbe Problem, für gleichzeitigen rw-Zugriff bräuchte es OCFS2/GFS2 |
 | **direkt streamen** (`qemu-img convert … ssh://…`) | kein Resume, keine Atomarität: ein Netzwerk-Hickup mitten im Convert ergibt einen kaputten Dump **ohne** Fehlermeldung |
 
-Ausgeschlossen ist damit, **dieselbe LV gleichzeitig auf beiden Seiten rw zu mounten**. Das Ziel-Layout (oben) macht etwas anderes: `vmincoming_lv` gehört exklusiv der VM, `backup_lv` exklusiv dem Host — ein Schreiber pro LV, dazwischen rsync/SSH. Lokal schreiben (`.partial` + atomarer Rename) und dann `rsync` (Checksummen, Resume) ist prüfbar und wiederholbar. `rsync` ohne `--inplace` schreibt zudem Temp-Dateien und benennt um — ein gleichzeitig lesender Backup-Lauf sieht nie eine halbe Datei.
+Ausgeschlossen ist damit nur, **dieselbe LV gleichzeitig auf beiden Seiten rw zu mounten** — der Zwischenspeicher bleibt auf dem Host, das Ziel ist ein normales Verzeichnis auf der Backup-HDD, dazwischen transportiert rsync/SSH. Lokal schreiben (`.partial` + atomarer Rename) und dann `rsync` (Checksummen, Resume) ist prüfbar und wiederholbar. `rsync` ohne `--inplace` schreibt zudem Temp-Dateien und benennt um — ein gleichzeitig lesender Backup-Lauf sieht nie eine halbe Datei.
 
 **Warum nicht virtiofs?** virtiofs (host → guest, `<filesystem type='mount' accessmode='passthrough'>`) wäre technisch der eleganteste Mount: kein Netzwerk-Dienst, und `passthrough` löst das `chmod 700`-Problem von `CONF_DIR` ohne jede `root_squash`-Diskussion (virtiofsd läuft als root, der Backup-Container auch). Als **Transportweg für den primären Backup-Pfad** scheidet es trotzdem aus:
 
@@ -253,7 +192,7 @@ Ausgeschlossen ist damit, **dieselbe LV gleichzeitig auf beiden Seiten rw zu mou
 
 **Wann virtiofs sinnvoll ist:** für nicht-kritische, read-mostly gemeinsame Daten — z. B. LLM-Gewichte/Model-Caches aus `llm_pool` für `gpu-ubuntu24.04`, geteilte Medien, ISO-/Installationsmedien, Build-Caches. Faustregel: die Daten sind reproduzierbar, ein Hänger des Mounts blockiert keinen kritischen Job, der Export ist `<readonly/>` und auf einen engen Pfad begrenzt (`passthrough` vererbt Host-Rechte, `virtiofsd` läuft als root), und der einmalige Kaltstart der jeweiligen VM ist vertretbar. **Nicht** für den Backup-Pfad — dort bleibt es bei `vm-push.sh` (rsync/SSH).
 
-**Quellen nach dem Push leeren (`PURGE_AFTER_PUSH`)** — `yes` ist der **Default des Split-Layouts** (die Unit setzt es so): die Scratch-LV wird zum reinen Zwischenspeicher, die dauerhafte lokale Kopie liegt auf der Ziel-LV in der VM. Der Skript-Default bleibt `no` = Spiegel-Modus: die Quelle ist dauerhaft, das Ziel folgt ihr exakt per `rsync --delete`, und auf dem Host bleibt eine zweite Kopie. `no` passt nur, wenn die Scratch-LV **zwei** Dump-Generationen fasst (siehe Größenregel oben).
+**Option: Quellen nach dem Push leeren (`PURGE_AFTER_PUSH=yes`)** — Default ist `no` (Spiegel-Modus, Unit und Skript): die Quelle ist dauerhaft, das Ziel folgt ihr exakt per `rsync --delete`, und auf dem Host bleibt eine **zweite lokale Kopie auf einem anderen physischen Medium** (Scratch-NVMe auf `thebigbang`, Backup-HDD auf `nextcloud`). `yes` macht `backup_lv` zum reinen Scratch — sinnvoll erst, wenn `S` nicht mehr in zwei Generationen auf die LV passt oder die LV verkleinert werden soll; die Zweitkopie auf dem Host fällt dann weg.
 
 Sicherheit: gelöscht wird **ausschließlich nach `rsync`-Exit 0**, und nur der Inhalt (nicht das Verzeichnis). Eine leere Quelle wird übersprungen. Das `flock` garantiert, dass beim Löschen kein Dump läuft, also dürfen auch `*.partial`/`scratch-*` weg.
 
@@ -265,13 +204,13 @@ Sicherheit: gelöscht wird **ausschließlich nach `rsync`-Exit 0**, und nur der 
 |---|---|---|
 | `/` (root LV) | 212G | **Der Hypervisor selbst** bricht: journald/libvirtd/SSH schreiben nicht mehr, VMs können pausieren |
 | `vm_pool` (`/var/lib/libvirt/images`) | 380G | **Alle VMs** bekommen I/O-Fehler bzw. read-only-Dateisysteme (dort liegen die live VM-Disks); dazu Dump-I/O auf derselben NVMe wie die VMs |
-| **`backup_lv` → `/srv/vzdump`** | ~230G (250G-LV, Ziel-Layout) | Nur der Backup-Job scheitert (`HostPoolCritical` meldet es), Apps und VMs laufen weiter |
+| **`backup_lv` → `/srv/vzdump`** | 466G | Nur der Backup-Job scheitert (`HostPoolCritical` meldet es), Apps und VMs laufen weiter |
 
-`PURGE_AFTER_PUSH` macht die LV *leer*, aber nicht *kleiner* — das Verkleinern ist der eigene `lvreduce`-Schritt im Runbook oben (ext4-Schrumpfen braucht `umount`; solange die LV leer ist, ist die Operation unkritisch). Restrisiko im Purge-Modus: nach einem **fehlgeschlagenen** Push bleiben die Dumps auf dem Scratch liegen, der nächste Lauf schreibt `.partial` dazu → Peak 2S. Bei 250G-LV und `S > ~115G` läuft dieser eine Lauf in ENOSPC — das betrifft nur den Dump-Job (`HostPoolCritical` und die Dump-Metrik melden es), nicht VMs oder Host. Wer den Peak wirklich drücken will, muss Dump und Push **pro VM verzahnen** (Peak = eine VM statt alle) — das ist eine Änderung an `libvirt-vm-backup.sh`/`vm-push.sh`, nicht an der LV-Wahl.
+`PURGE_AFTER_PUSH` macht die LV *leer*, aber nicht *kleiner* — freier Platz in `data_vg` entsteht erst durch `lvreduce` (ext4-Schrumpfen braucht `umount` und ist die riskanteste LVM-Operation; bei flüchtigen Dump-Daten vertretbar, aber bewusst als eigener Schritt). Restrisiko im Purge-Modus: nach einem **fehlgeschlagenen** Push bleiben die Dumps auf dem Scratch liegen, der nächste Lauf schreibt `.partial` dazu → Peak 2S; läuft dieser eine Lauf in ENOSPC, betrifft das nur den Dump-Job (`HostPoolCritical` und die Dump-Metrik melden es), nicht VMs oder Host. Wer den Peak wirklich drücken will, muss Dump und Push **pro VM verzahnen** (Peak = eine VM statt alle) — das ist eine Änderung an `libvirt-vm-backup.sh`/`vm-push.sh`, nicht an der LV-Wahl.
 
-**Ablauf:** `homelab-vm-dump.timer` 00:30 → `homelab-vm-push.timer` 02:00 (wartet am gemeinsamen `flock /run/lock/homelab-vm-dump.lock`, falls der Dump noch läuft) → Ansible-Export 02:30 → `backup.sh` 03:00 liest **lokale** Pfade auf `nextcloud` (Push-Ziel liegt auf der eigenen NVMe-LV, nicht auf der HDD).
+**Ablauf:** `homelab-vm-dump.timer` 00:30 → `homelab-vm-push.timer` 02:00 (wartet am gemeinsamen `flock /run/lock/homelab-vm-dump.lock`, falls der Dump noch läuft) → Ansible-Export 02:30 → `backup.sh` 03:00 liest **lokale** Pfade auf `nextcloud`.
 
-**Einrichtung auf `nextcloud`** (Push-User + Zielverzeichnis, Vorlagen in `ssh/README.md`). Voraussetzung im Ziel-Layout: die `vmincoming_lv` ist auf `/mnt/hdd/vm-incoming` gemountet (Runbook oben) — sonst landet das rrsync-Root auf der HDD statt auf der eigenen LV:
+**Einrichtung auf `nextcloud`** (Push-User + Zielverzeichnis auf der Backup-HDD, Vorlagen in `ssh/README.md`):
 
 ```bash
 # rrsync-Root: bewusst EIN eigenes Verzeichnis, nicht /mnt/hdd - der Push-Key
@@ -316,7 +255,6 @@ sudo ssh -i /root/.ssh/id_ed25519_vmpush vmpush@<IP-NEXTCLOUD> true  # muss ohne
 # auf thebigbang:
 sudo systemctl start homelab-vm-push.service && journalctl -u homelab-vm-push.service -n 30 --no-pager
 # auf nextcloud:
-findmnt /mnt/hdd/vm-incoming    # Ziel-Layout: Quelle = /dev/mapper/data_vg-vmincoming_lv
 ls -l /mnt/hdd/vm-incoming/vm-backups/libvirt-config /mnt/hdd/vm-incoming/vzdump
 find /mnt/hdd/vm-incoming/vm-backups/libvirt-config -mtime -1 | head    # frisch?
 cat /var/lib/prometheus/node-exporter/homelab-vm-push.prom              # Metrik geschrieben?
@@ -332,7 +270,7 @@ cat /var/lib/prometheus/node-exporter/homelab-vm-push.prom              # Metrik
 | Push grün, aber `vm-push-stale` im Backup-Lauf | `VM_CONFIG_DIR`/`VM_BACKUP_DIR` zeigen nicht auf die Push-Ziele, oder `rsync -a` wurde ohne Zeiterhalt konfiguriert |
 | Dump und Push überlappen | `flock /run/lock/homelab-vm-dump.lock` fehlt in einer der beiden Units |
 | Dumps gelöschter/umbenannter VMs bleiben auf `nextcloud` liegen | Im Purge-Modus Absicht (kein `--delete`, Ziel = letzter guter Stand pro VM): `ls -l /mnt/hdd/vm-incoming/vzdump` gegen `virsh list --all` prüfen und Waisen manuell löschen. Im Spiegel-Modus (`PURGE_AFTER_PUSH=no`) wirkt `--delete` nur innerhalb der Zielverzeichnisse — nie auf den Elternordner zeigen (der enthält auch `ansible/`) |
-| Push bricht ab: `No space left on device` im Ziel | Ziel-LV voll — `S` ist gewachsen oder Waisen-Dumps belegen Platz: aufräumen, sonst `vmincoming_lv` aus VFree erweitern: `sudo lvextend -L +50G /dev/data_vg/vmincoming_lv` (Host) **dann** `sudo virsh blockresize nextcloud-ubuntu24.04 /dev/data_vg/vmincoming_lv --size <neu>` und in der VM `sudo resize2fs /dev/vdX` |
+| Push bricht ab: `No space left on device` im Ziel | Backup-HDD voll — Push-Ziel teilt sich `/mnt/hdd` mit restic-Staging, Immich und Borg: `df -h /mnt/hdd`, Waisen-Dumps prüfen, Trend zeigt `BackupStagingOutgrowsDisk` |
 
 ### Einrichtung auf `nextcloud` (App- und Backup-Host)
 
@@ -343,9 +281,6 @@ cat /var/lib/prometheus/node-exporter/homelab-vm-push.prom              # Metrik
 #    Push-Key nicht in immich-library, das Borg-Repo oder das Staging schreiben
 #    kann.
 sudo apt install -y rsync ansible util-linux
-# Ziel-Layout: VORHER vmincoming_lv auf /mnt/hdd/vm-incoming mounten (Runbook
-# im Abschnitt "LVM-Layout: Scratch-LV auf dem Host, Ziel-LV in der VM"),
-# sonst liegen die Push-Ziele auf der HDD statt auf der eigenen LV.
 sudo mkdir -p /mnt/hdd/vm-incoming/vm-backups/libvirt-config /mnt/hdd/vm-incoming/vzdump
 # Push-User + authorized_keys mit Forced Command: Befehle stehen im Abschnitt
 # "VM-Daten auf den Backup-Host schieben" und in ssh/README.md.
@@ -375,7 +310,7 @@ sudo mkdir -p /var/lib/prometheus/node-exporter   # Paket-Default; bei upstream-
 | `TRAEFIK_CONFIG` | `/opt/traefik` | `traefik`: `dynamic/`, `letsencrypt/`, `traefik.yml`, `secrets/` |
 | `BAUKASTEN_QUEUE_DIR` | `/mnt/hdd/baukasten-queue` | kein solcher Stack vorhanden → bewusst leerer Ordner **auf der HDD** (Tag ist optional und wird übersprungen), damit Docker nichts auf der vollen Root-Partition anlegt |
 | `AIO_BORG_DIR` | `/mnt/hdd/borg` | Angabe aus dem AIO-Terminal (01/2027). **Layout vor dem ersten Lauf prüfen**: `ls -la /mnt/hdd/borg` muss `config`, `README`, `data/`, `index/` zeigen — `restore-check.sh` prüft die `config` byte-genau gegen beide Offsite-Kopien, und `host-inventory.sh` hat dafür einen Struktur-Check. Liegt das Repo eine Ebene tiefer, den vollen Pfad eintragen |
-| `VM_CONFIG_DIR` / `VM_BACKUP_DIR` | `/mnt/hdd/vm-incoming/vm-backups` / `/mnt/hdd/vm-incoming/vzdump` | Push-Ziele von `thebigbang` (`rrsync`-Root `/mnt/hdd/vm-incoming` = eigene LV `data_vg-vmincoming_lv`, **nicht** die HDD); `ansible/` schreibt der Config-Export lokal dazu |
+| `VM_CONFIG_DIR` / `VM_BACKUP_DIR` | `/mnt/hdd/vm-incoming/vm-backups` / `/mnt/hdd/vm-incoming/vzdump` | Push-Ziele von `thebigbang` (`rrsync`-Root `/mnt/hdd/vm-incoming`, normales Verzeichnis auf der Backup-HDD); `ansible/` schreibt der Config-Export lokal dazu |
 | `S3_STAGING_DIR` / `VPS_STAGING_DIR` / `RESTORE_DIR` | `/mnt/hdd/backup-repos/s3` / `/mnt/hdd/vps-staging` / `/mnt/hdd/restore` | große Platte; `/` hat nur 44G frei |
 | `RESTORE_TMP_DIR` | `/restore/tmp` | **Container**-Pfad auf dem rw gemounteten `RESTORE_DIR` |
 
@@ -503,7 +438,7 @@ docker compose run --rm backup /scripts/init.sh
 **Reihenfolge einhalten** — die Buckets müssen *vor* dem ersten Upload existieren und gehärtet sein, sonst landen Objekte ohne Object Lock/Default-Retention im Bucket und sind danach nicht mehr geschützt:
 
 1. Repo clonen (`/srv/homelab`), `.env` aus `.env.example` anlegen und Pfade/Ziel-Schalter setzen, `config/restic-password` + `config/rclone.conf` erzeugen (`chmod 600`).
-2. Host-Verzeichnisse anlegen (siehe oben): auf dem KVM-Host `/srv/vzdump` (LV `backup_lv`) und `/srv/vm-backups/libvirt-config`; auf `nextcloud` die Ziel-LV mounten (`vmincoming_lv` → `/mnt/hdd/vm-incoming`, Runbook im LVM-Abschnitt). Dann den Push-Zugang bauen (`vmpush` + `rrsync` auf `nextcloud`, Push-Key auf `thebigbang`).
+2. Host-Verzeichnisse anlegen (siehe oben): auf dem KVM-Host `/srv/vzdump` (LV `backup_lv`) und `/srv/vm-backups/libvirt-config`, auf `nextcloud` das Push-Ziel `/mnt/hdd/vm-incoming` (Verzeichnis auf der Backup-HDD). Dann den Push-Zugang bauen (`vmpush` + `rrsync` auf `nextcloud`, Push-Key auf `thebigbang`).
 3. **Beide S3-Buckets anlegen und härten**: Object Lock bei der Erstellung, `DefaultRetention` COMPLIANCE 30 Tage, Lifecycle-Regel, Smoke-Test mit `--version-id` → Abschnitt „S3-Bucket härten". Geht nur per `mc` oder AWS CLI, **nicht** über die Hetzner Console.
 4. App-seitige Backups einrichten: Immich Database Dump Settings (02:00, keep 30), Paperless-`document_exporter` per Host-Cron (01:00), AIO-Borg-Uhrzeit (fertig vor 02:00).
 5. `docker compose build` und `docker compose run --rm backup /scripts/init.sh` (Remotes + Repos).
@@ -849,7 +784,7 @@ sudo systemctl enable --now homelab-vm-dump.timer
 Cron-Alternative: `30 0 * * * root CONF_DIR=/srv/vm-backups/libvirt-config DUMP_DIR=/srv/vzdump DUMP_IMAGES=no /srv/homelab/backup/scripts/libvirt-vm-backup.sh >> /var/log/libvirt-vm-backup.log 2>&1`
 
 - `DOMAINS` leer = alle VMs; sonst Liste von Domain-Namen. Gilt für XML-Export **und** Image-Dumps.
-- `DUMP_DIR` auf eine eigene LV legen (`data_vg-backup_lv` → `/srv/vzdump`, Ziel-Layout: 250G als reiner Scratch mit `PURGE_AFTER_PUSH=yes`) — **nicht** in `vm_pool` (live VM-Disks), **nicht** auf die Backup-HDD: Die hängt per Passthrough exklusiv in der Backup-VM, der Host kann nicht direkt darauf schreiben. Auf den Backup-Host kommen Configs und Dumps per `vm-push.sh` (rsync/SSH), nicht per NFS — Ziel ist dort die eigene, an die VM durchgereichte LV `vmincoming_lv` (`/mnt/hdd/vm-incoming`, ein Schreiber pro LV).
+- `DUMP_DIR` auf eine eigene LV legen (`data_vg-backup_lv` → `/srv/vzdump`) — **nicht** in `vm_pool` (live VM-Disks), **nicht** auf die Backup-HDD: Die hängt per Passthrough exklusiv in der Backup-VM, der Host kann nicht direkt darauf schreiben. Auf den Backup-Host kommen Configs und Dumps per `vm-push.sh` (rsync/SSH), nicht per NFS; das Ziel `/mnt/hdd/vm-incoming` ist ein normales Verzeichnis auf der Backup-HDD — bewusst: zweites physisches Medium neben der Scratch-NVMe.
 - Block-Geräte (LVs, durchgereichte Disks wie Storj-Platten) werden beim Image-Dump immer übersprungen — gestoppt wie live. File-basierte Root-Disks (qcow2) werden gedumpt.
 - Restore einer VM-Definition: `virsh define <vm>.xml`; Disk-Image zurückkopieren und in der XML auf den Pfad zeigen lassen.
 - Die Exporte landen in **beiden** restic-Repos (S3 + GDrive); das lokale S3-Repo wird per `rclone copy` nach Hetzner S3 kopiert.

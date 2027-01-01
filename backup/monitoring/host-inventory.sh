@@ -17,7 +17,10 @@ set -u
 
 REPO=${REPO:-/srv/homelab}
 ENV_FILE="$REPO/backup/.env"
-TEXTFILE_DIR=${TEXTFILE_DIR:-/var/lib/node_exporter/textfile}
+# Default = textfile-Verzeichnis des Ubuntu/Debian-Pakets prometheus-node-exporter
+# (dasselbe, das die Units ueber PROM_TEXTFILE_DIR benutzen). Beide Kandidaten
+# werden unten ohnehin geprueft; TEXTFILE_DIR=... ueberschreibt bei Bedarf.
+TEXTFILE_DIR=${TEXTFILE_DIR:-/var/lib/prometheus/node-exporter}
 
 have() { command -v "$1" >/dev/null 2>&1; }
 sec() { printf '\n===== %s =====\n' "$*"; }
@@ -289,7 +292,7 @@ echo "--- Abgleich: wohin schreiben die homelab-Units? ---"
 # ALLE Frische-Metriken unsichtbar und die *NeverRan-Alerts feuern dauerhaft.
 unit_dirs=$(grep -h '^Environment=PROM_TEXTFILE_DIR=' /etc/systemd/system/homelab-*.service 2>/dev/null |
   sed 's|^Environment=PROM_TEXTFILE_DIR=||' | sort -u)
-printf '%s\n' "${unit_dirs:-(keine installierten homelab-Units gefunden - Default waere /var/lib/node_exporter/textfile)}"
+printf '%s\n' "${unit_dirs:-(keine installierten homelab-Units gefunden - Default waere /var/lib/prometheus/node-exporter)}"
 for d in $unit_dirs; do
   [ -d "$d" ] || printf 'WARN   Unit-Ziel %s existiert nicht (node_exporter liest dort nichts)\n' "$d"
 done

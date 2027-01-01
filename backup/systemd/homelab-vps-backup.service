@@ -17,10 +17,15 @@ ExecStart=/usr/bin/docker compose run --rm --name homelab-vps-backup-run backup 
 ExecStopPost=/bin/sh -c '/usr/bin/docker rm -f homelab-vps-backup-run >/dev/null 2>&1 || true'
 # Backup-Frische als Prometheus-Metrik (node_exporter textfile collector) -
 # ohne sie faellt ein still fehlgeschlagener VPS-Pull nicht auf.
-# Metrik-Ziel: node_exporter-textfile-Collector. Ueberschreibbar per Drop-in
-# (systemctl edit <unit> -> [Service] Environment=PROM_TEXTFILE_DIR=/var/lib/prometheus/node-exporter),
-# falls node_exporter aus dem Distro-Paket kommt (Ubuntu: prometheus-node-exporter mit
-# Default /var/lib/prometheus/node-exporter). Stimmt das Verzeichnis nicht, sind alle
-# Frische-Metriken unsichtbar und die NeverRan-Alerts feuern dauerhaft.
-Environment=PROM_TEXTFILE_DIR=/var/lib/node_exporter/textfile
+# Metrik-Ziel: node_exporter-textfile-Collector. Default ist das Verzeichnis des
+# Ubuntu/Debian-Pakets prometheus-node-exporter - dorthin schreiben auch dessen
+# Helfer-Units (apt.prom, nvme.prom, smartmon ...), node_exporter auf einen
+# anderen Pfad umzubiegen wuerde die verlieren. Bei einem upstream-Binary oder
+# einer Container-Installation per Drop-in anpassen:
+#   systemctl edit <unit>  ->  [Service]
+#   Environment=PROM_TEXTFILE_DIR=/var/lib/node_exporter/textfile
+# Stimmt das Verzeichnis nicht, sind ALLE Frische-Metriken unsichtbar und die
+# *NeverRan-Alerts feuern dauerhaft, obwohl die Backups laufen.
+# monitoring/host-inventory.sh prueft den Abgleich (Abschnitt node_exporter).
+Environment=PROM_TEXTFILE_DIR=/var/lib/prometheus/node-exporter
 ExecStartPost=/bin/sh -c 'mkdir -p "$PROM_TEXTFILE_DIR" && printf "vps_backup_last_success_timestamp_seconds %s\n" "$(date +%%s)" > "$PROM_TEXTFILE_DIR/homelab-vps-backup.prom" && chmod 644 "$PROM_TEXTFILE_DIR/homelab-vps-backup.prom"'

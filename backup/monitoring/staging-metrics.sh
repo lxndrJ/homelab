@@ -24,7 +24,10 @@
 set -eu
 
 ENV_FILE=${ENV_FILE:-/srv/homelab/backup/.env}
-OUT_DIR=${OUT_DIR:-/var/lib/node_exporter/textfile}
+# Default = textfile-Verzeichnis des Ubuntu/Debian-Pakets prometheus-node-exporter
+# (dasselbe wie PROM_TEXTFILE_DIR in den Units). Bei einer upstream-/Container-
+# Installation per OUT_DIR=... im Cron ueberschreiben.
+OUT_DIR=${OUT_DIR:-/var/lib/prometheus/node-exporter}
 OUT="$OUT_DIR/homelab-backup-staging.prom"
 TMP="$OUT_DIR/.homelab-backup-staging.prom.$$"
 BODY="$OUT_DIR/.homelab-backup-staging.body.$$"

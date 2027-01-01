@@ -6,7 +6,8 @@
 set -eu
 
 IMAGES_DIR=${IMAGES_DIR:-/var/lib/libvirt/images}
-OUT_DIR=${OUT_DIR:-/var/lib/node_exporter/textfile}
+# Default = textfile-Verzeichnis des Ubuntu/Debian-Pakets prometheus-node-exporter
+OUT_DIR=${OUT_DIR:-/var/lib/prometheus/node-exporter}
 OUT="$OUT_DIR/qcow2-metrics.prom"
 TMP="$OUT_DIR/.qcow2-metrics.prom.$$"
 

@@ -93,7 +93,7 @@ Zwei Hosts, inventarisiert mit `monitoring/host-inventory.sh`:
 - **`IMAGES_DIR`** = `/var/lib/libvirt/images` (nicht `/srv/images`, das existiert nicht). Das Overlay-/Golden-Image-Modell wird derzeit nicht genutzt, die VMs haben Voll-Disks in der vm_pool-LV.
 - **Alerts** sind auf die echten Mountpoints gestellt: `HostPoolFillingUp`/`HostPoolCritical` beobachten `/var/lib/libvirt/images` **und** `/srv/vzdump`, `BackupStagingOutgrowsDisk` vergleicht mit `mountpoint="/mnt/hdd"`.
 - **Der Backup-Host sichert sich selbst** über die Ansible-Gruppe `[backup_host]` mit `ansible_connection=local` (`../ansible/README.md`) — sonst wären fstab, Crons, Units und die Compose-Projekte ausgerechnet dort nicht im Backup.
-- **Noch zu installieren:** auf `nextcloud` `node_exporter` (mit `--collector.textfile.directory=/var/lib/node_exporter/textfile`), `ansible`, `nfs-common` und `mc` **oder** AWS CLI (einmalig fürs Bucket-Setup); auf `thebigbang` `node_exporter` und `nfs-kernel-server`. `rclone`/`restic` kommen aus dem Container-Image und gehören **nicht** auf die Hosts.
+- **Noch zu installieren:** auf `nextcloud` `prometheus-node-exporter` (Ubuntu-Paket; textfile-Dir `/var/lib/prometheus/node-exporter` = Default dieses Stacks), `ansible`, `nfs-common` und `mc` **oder** AWS CLI (einmalig fürs Bucket-Setup); auf `thebigbang` `prometheus-node-exporter` und `nfs-kernel-server`. `rclone`/`restic` kommen aus dem Container-Image und gehören **nicht** auf die Hosts.
 - Unabhängig aufgefallen: auf `thebigbang` sind `logrotate.service` und `systemd-networkd-wait-online.service` failed, auf `nextcloud` `openipmi.service` — kein Backup-Bezug, aber ansehen.
 
 ### Einrichtung auf `thebigbang` (KVM-Host)
@@ -123,7 +123,7 @@ sudo systemctl start homelab-vm-dump.service     # einmal manuell testen
 ls -l /srv/vm-backups/libvirt-config /srv/vzdump # XMLs, pools/, nvram/, lvm/ + qcow2 ohne *.partial
 
 # 4. node_exporter mit textfile collector + qcow2-metrics-Cron
-sudo mkdir -p /var/lib/node_exporter/textfile
+sudo mkdir -p /var/lib/prometheus/node-exporter   # Paket-Default; bei upstream-Binary: /var/lib/node_exporter/textfile
 # /etc/cron.d/qcow2-metrics:
 # */15 * * * * root /srv/homelab/backup/monitoring/qcow2-metrics.sh >> /var/log/qcow2-metrics.log 2>&1
 ```
@@ -142,7 +142,7 @@ sudo mount -a && mountpoint /srv/vm-backups /srv/vzdump
 sudo mkdir -p /mnt/hdd/backup-repos/s3 /mnt/hdd/vps-staging /mnt/hdd/restore/tmp
 
 # 3. node_exporter mit textfile collector, mc ODER aws cli fuer das Bucket-Setup
-sudo mkdir -p /var/lib/node_exporter/textfile
+sudo mkdir -p /var/lib/prometheus/node-exporter   # Paket-Default; bei upstream-Binary: /var/lib/node_exporter/textfile
 
 # 4. Repo + .env + Secrets, dann weiter mit "Setup auf dem Backup-Host"
 ```
@@ -707,20 +707,23 @@ Für das **Hetzner-Bucket** gibt es keine API-Metrik; Verbrauch manuell prüfen 
 ```bash
 # node_exporter mit textfile collector. ZWEI Varianten mit UNTERSCHIEDLICHEM
 # Verzeichnis - das ist die häufigste Ursache für unsichtbare Metriken:
-#   a) upstream-Binary/Container: --collector.textfile.directory=/var/lib/node_exporter/textfile
-#   b) Ubuntu/Debian-Paket prometheus-node-exporter: Default /var/lib/prometheus/node-exporter
+#   a) Ubuntu/Debian-Paket prometheus-node-exporter: /var/lib/prometheus/node-exporter
+#      (= Default dieses Stacks; dorthin schreiben auch die Helfer-Units des
+#      Pakets apt.prom/nvme.prom/smartmon, die man nicht verlieren will)
+#   b) upstream-Binary/Container mit --collector.textfile.directory=/var/lib/node_exporter/textfile
 # Welches gilt, zeigt monitoring/host-inventory.sh (Abschnitt „node_exporter und
-# textfile collector"), oder:
-#   grep -ri textfile /etc/default/prometheus-node-exporter /etc/systemd/system/ 2>/dev/null
-sudo mkdir -p /var/lib/node_exporter/textfile
+# textfile collector" inkl. Abgleich gegen die installierten Units), oder:
+#   systemctl cat prometheus-node-exporter 2>/dev/null | grep -i textfile
+#   grep -ri textfile /etc/default/prometheus-node-exporter 2>/dev/null
+sudo mkdir -p /var/lib/prometheus/node-exporter
 
 # Die Units schreiben nach $PROM_TEXTFILE_DIR (Environment= in der Unit, Default
-# /var/lib/node_exporter/textfile). Weicht dein node_exporter ab, genügt EIN
-# Drop-in pro Unit statt die Units zu editieren:
+# /var/lib/prometheus/node-exporter). Nur bei Variante b) anpassen — EIN Drop-in
+# pro Unit statt die Units zu editieren:
 for u in homelab-backup homelab-backup-check homelab-backup-maintenance \
          homelab-backup-restore-check homelab-vps-backup; do
   sudo mkdir -p "/etc/systemd/system/$u.service.d"
-  printf '[Service]\nEnvironment=PROM_TEXTFILE_DIR=/var/lib/prometheus/node-exporter\n' |
+  printf '[Service]\nEnvironment=PROM_TEXTFILE_DIR=/var/lib/node_exporter/textfile\n' |
     sudo tee "/etc/systemd/system/$u.service.d/textfile-dir.conf" >/dev/null
 done
 sudo systemctl daemon-reload
@@ -732,14 +735,16 @@ sudo systemctl daemon-reload
 
 # Overlay-Metriken per Cron (KVM-Host):
 # /etc/cron.d/qcow2-metrics
-# */15 * * * * root OUT_DIR=/var/lib/node_exporter/textfile /srv/homelab/backup/monitoring/qcow2-metrics.sh >> /var/log/qcow2-metrics.log 2>&1
+# */15 * * * * root /srv/homelab/backup/monitoring/qcow2-metrics.sh >> /var/log/qcow2-metrics.log 2>&1
 
 # Staging-Metriken per Cron (Docker-Host, wo die .env des Stacks liegt):
 # /etc/cron.d/homelab-staging-metrics
 # 6-stündlich statt stündlich: der Trend-Alert rechnet mit einem 14-Tage-Fenster
 # (predict_linear), dafür reichen 4 Punkte pro Tag — und du -sb weckt die
 # Backup-HDD nicht jede Stunde.
-# 0 */6 * * * root OUT_DIR=/var/lib/node_exporter/textfile /srv/homelab/backup/monitoring/staging-metrics.sh >> /var/log/staging-metrics.log 2>&1
+# 0 */6 * * * root /srv/homelab/backup/monitoring/staging-metrics.sh >> /var/log/staging-metrics.log 2>&1
+# (bei Variante b) in beiden Cron-Zeilen OUT_DIR=/var/lib/node_exporter/textfile
+#  vor das Skript setzen)
 
 # Alert-Regeln in Prometheus einbinden:
 #   rule_files: ["/etc/prometheus/rules/homelab-backup.yml"]

@@ -912,7 +912,7 @@ docker compose run --rm --entrypoint rclone backup lsf hetzner:homelab-backups/r
 
 **restic bringt sein eigenes rclone mit.** Für `restic -r rclone:…` startet restic einen eigenen `rclone serve restic --stdio`-Prozess. Der erbt **keine** unserer Flags — weder `RCLONE_NET_FLAGS` noch `RCLONE_PROBE_FLAGS`, weil restic die Befehlszeile selbst baut. Er läuft damit nach rclones Vorgaben (5 min pro Transaktion, 3 Retries, `--low-level-retries 10`) und zusätzlich im Pacer, der Kontingent-Fehler minutlang retryt. Sein Log geht auf stderr, und weil der stdio-Kanal des Protokolls gehört, verschluckt restic es: von außen ist das ein lautloser Hänger, der erst an `TimeoutStartSec` endet. Drei Konsequenzen:
 
-- **Prüfung hängt nicht an restics Kind:** `init.sh` prüft das GDrive-Repo mit `restic cat config` (genau ein Objekt, prüft Existenz *und* Passwort) statt `restic snapshots` (listet den ganzen Ordner) und verpackt das in `harte_grenze 300` (lib.sh; `timeout` ist ein BusyBox-Applet).
+- **Prüfung hängt nicht an restics Kind:** `init.sh` prüft das GDrive-Repo mit `restic cat config` (ein Objekt, prüft Existenz *und* Passwort) statt `restic snapshots` (listet den ganzen Ordner) und verpackt das in `harte_grenze 300` (lib.sh; `timeout` ist ein BusyBox-Applet). Die Grenze **normalisiert den Rückgabewert auf 124**: util-linux meldet 124, BusyBox gibt den Status des Kindes weiter — ein rclone, das auf SIGTERM noch aufräumt und dann exit 2 sagt, kommt dort als 143 raus. Wer `124` hart abfragt, sieht den BusyBox-Fall nie (Realfall 01/2027).
 - **Hebel für das Kind sind die `RCLONE_*`-Variablen** (`RCLONE_TIMEOUT`, `RCLONE_CONTIMEOUT`, `RCLONE_RETRIES`) — explizit gesetzte Flags gewinnen immer, die großen Copys behalten also ihr langes Budget. Für einen einzelnen Diagnose-Lauf setzen, nicht dauerhaft in der Compose-Env: ein 30-s-Transaktions-Timeout wäre für stundenlange Uploads zu knapp.
 - **Diagnose von außen:** `docker top <container>` (zeigt den Kindprozess samt Argumenten), dann sichtbar machen:
 
@@ -922,7 +922,7 @@ docker compose run --rm backup -c \
   '. /scripts/lib.sh && RCLONE_VERBOSE=2 restic -v 3 -r "$GDRIVE_REPO" cat config 2>&1 | tail -40'
 ```
 
-Dazu die `set -eu`-Falle, die genau hier zuschlägt: `lib.sh` setzt `set -eu`, deshalb beendet `x=$(restic …)` bei Fehler das Skript **ohne Meldung** (der Befehl steckte in einer Zuweisung, nicht in einer Bedingung). Rückgabewert deshalb immer über die Bedingung holen — Muster `check_rclone_target`:
+Dazu zwei Fallstricke, die beim ersten echten Lauf genau hier zugeschlagen haben. **`set -eu`:** `lib.sh` setzt es, deshalb beendet `x=$(restic …)` bei Fehler das Skript **ohne Meldung** — der Befehl steckte in einer Zuweisung, nicht in einer Bedingung. **`$?` nach `fi`:** der Status eines `if`-Statements mit falscher Bedingung und ohne `else` ist 0 (POSIX), `_rc=$?` **nach** dem `fi` überschreibt den Fehler also mit Erfolg. Beides mal: Rückgabewert in der `else`-Abzweigung holen — Muster `check_rclone_target` und `harte_grenze`:
 
 ```sh
 if _out=$(harte_grenze 300 restic -r "$GDRIVE_REPO" cat config 2>&1); then
@@ -931,6 +931,18 @@ else
   _rc=$?
 fi
 ```
+
+Der erste echte Lauf (2027-01-02) zeigt, wie das nachher aussieht — `userRateLimitExceeded` am **Lock-Objekt**, weil restic das Repo auch für `cat config` mit Lock öffnet (sichtbar an `locks/<id>` in der Ausgabe), und Google antwortet zusätzlich mit 500:
+
+```
+[2027-01-02 13:22:37] checking rclone remote 'gdrive'
+[2027-01-02 13:27:39] ERROR: GDrive restic repository nicht lesbar: Timeout nach 300 s, letzter Stand:
+  rclone: … ERROR : locks/52ba0b33…: Post request put error: googleapi: Error 403: User rate limit exceeded.
+  Save(<lock/52ba0b33c>) returned error, retrying after 1m18s: unexpected HTTP response (500)
+  signal terminated received, cleaning up
+```
+
+Vorher war an dieser Stelle 70 Minuten lang *nichts* — die 300 s sind der Unterschied zwischen „Kontingent, später nochmal" und einem Lauf, der die Unit blockiert. Weil die Lock-PUTs selbst fehlschlugen, liegt im Repo kein Lock-Objekt; falls doch einmal einer zurückbleibt (abgebrochener Lauf), räumt `restic -r "$GDRIVE_REPO" unlock --remove-all` auf — dasselbe Muster wie `restic_unlock` in den Units.
 
 ### Automatisierung (systemd, auf dem Docker-Host)
 

@@ -144,14 +144,33 @@ RCLONE_PROBE_FLAGS="$RCLONE_NET_FLAGS --contimeout 15s --timeout 30s --retries 1
 # also ihr langes Budget). timeout ist ein BusyBox-Applet; fehlendes timeout
 # laesst den Befehl ohne Grenze laufen (Units sind dann ueber TimeoutStartSec
 # begrenzt, manuelle Laeufe nicht - deshalb Pruefung nicht ohne Not entfernen).
+# Rueckgabewert bei Zeitueberschreitung ist einheitlich 124 - BusyBox und
+# util-linux melden einen Timeout naemlich unterschiedlich (siehe unten).
 harte_grenze() {
   _hg_secs=$1
   shift
-  if command -v timeout >/dev/null 2>&1; then
-    timeout "$_hg_secs" "$@"
-  else
+  if ! command -v timeout >/dev/null 2>&1; then
     "$@"
+    return $?
   fi
+  # _hg_rc in der else-Abzweigung holen, NICHT nach dem fi: der Status eines
+  # if-Statements mit falscher Bedingung und ohne else ist 0 (POSIX), nach dem
+  # fi stuende also 0 in _hg_rc und ein Timeout waere ununterscheidbar.
+  if timeout "$_hg_secs" "$@"; then
+    return 0
+  else
+    _hg_rc=$?
+  fi
+  # Normalisieren, damit Aufrufe nur EINEN Timeout-Fall behandeln: util-linux
+  # meldet 124, BusyBox gibt den Status des Kindes weiter - ein Kind, das auf
+  # SIGTERM sauber Raeum-Arbeit macht und dann exit 2 sagt, kommt dort als 143
+  # (128+15) heraus, im Alpine-Container also fast immer. Beides ist "Grenze
+  # erreicht". (set -eu: der Rueckgabewert kommt aus der else-Abzweigung, nie
+  # aus einer nackten Zuweisung.)
+  if [ "$_hg_rc" -eq 143 ]; then
+    _hg_rc=124
+  fi
+  return "$_hg_rc"
 }
 
 # Frische-Check fuer App-erzeugte Dumps/Exporte (Immich-DB-Dumps,

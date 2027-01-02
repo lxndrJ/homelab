@@ -33,7 +33,9 @@ if [ "$GDRIVE_ENABLED" = "yes" ]; then
       log "GDrive restic repository already initialized"
       ;;
     124)
-      die "GDrive restic repository nicht lesbar: Timeout nach 300 s - meist Kontingent/Netz am Kind-rclone (README 'Fehlerbilder aus dem Log')"
+      # Die letzten Zeilen behalten: bei einem sitzenden Retry steckt darin der
+      # Grund (Kontingent, 500, Netz) - ohne sie waere der Timeout nur eine Uhr.
+      die "GDrive restic repository nicht lesbar: Timeout nach 300 s, letzter Stand: $(printf '%s\n' "$_ic_out" | tail -n 3)"
       ;;
     *)
       case "$_ic_out" in
@@ -43,7 +45,9 @@ if [ "$GDRIVE_ENABLED" = "yes" ]; then
             || die "GDrive restic init fehlgeschlagen: $GDRIVE_REPO"
           ;;
         *)
-          die "GDrive restic repository nicht lesbar: $_ic_out"
+          # restic schreibt den Kind-rclone voll mit (bei Kontingent-Fehlern
+          # Dutzende Zeilen) - die letzten vier Zeilen enthalten den Grund.
+          die "GDrive restic repository nicht lesbar: $(printf '%s\n' "$_ic_out" | tail -n 4)"
           ;;
       esac
       ;;

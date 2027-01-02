@@ -118,6 +118,13 @@ case "${RCLONE_BWLIMIT:-off}" in
     ;;
 esac
 
+# Kurz-Budget fuer Pruefungen (init.sh, check_rclone_target): RCLONE_NET_FLAGS
+# ist fuer stundenlange Copys gedacht - 5 min Timeout mal 3 Retry haetten
+# init.sh im Netzhaenger-Fall ~15 min pro Pruefung warten lassen, bevor ueberhaupt
+# eine Meldung kommt. Spaeter gesetzte Flags gewinnen (pflag), daher reicht
+# Ueberschreiben. Unquoted verwenden: RCLONE_PROBE_FLAGS
+RCLONE_PROBE_FLAGS="$RCLONE_NET_FLAGS --contimeout 15s --timeout 30s --retries 1 --low-level-retries 2"
+
 # Frische-Check fuer App-erzeugte Dumps/Exporte (Immich-DB-Dumps,
 # Paperless-Export): Die Apps erzeugen ihre DB-Backups selbst, der Stack
 # kopiert nur Dateien. Rueckgabe 0 = mindestens eine Datei juenger als $2
@@ -143,7 +150,7 @@ dir_has_recent_file() {
 # nach Version auf stdout und mit Exit 0 meldet. Kein 'local' (Bashismus):
 # Unterstrich-Praefix genuegt als Namensraum fuer die zwei globalen Variablen.
 check_rclone_target() {
-  if _crct_out=$(rclone lsf "$1" --max-depth 1 $RCLONE_NET_FLAGS 2>&1); then
+  if _crct_out=$(rclone lsf "$1" --max-depth 1 $RCLONE_PROBE_FLAGS 2>&1); then
     _crct_rc=0
   else
     _crct_rc=$?

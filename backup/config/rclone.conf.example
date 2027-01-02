@@ -16,6 +16,10 @@ access_key_id = YOUR_ACCESS_KEY
 secret_access_key = YOUR_SECRET_KEY
 # Endpoint je nach Location, z. B. fsn1/hel1/nbg1:
 endpoint = https://fsn1.your-objectstorage.com
+# Buckets werden ueber ihren S3-Namen angesprochen (Console-Anlage: generierte
+# Bucket-ID, nicht der Label-Name). Was der Key wirklich sieht: 'rclone lsd
+# hetzner:' - falscher Name antwortet als 403 AccessDenied, nicht als
+# NoSuchBucket (README 'Fehlerbilder aus dem Log').
 # Object Lock beim Upload (muss zur Bucket-Default-Retention passen, mind. 30 Tage).
 # Die Backup-Skripte setzen diese Flags ebenfalls; fuer manuelle rclone-Copys nach S3.
 object_lock_mode = COMPLIANCE
@@ -37,11 +41,27 @@ object_lock_retain_until_date = 30d
 
 # Immich-Fotos: verschluesselte Direktkopie nach S3 (kein restic-Staging).
 # Der Ziel-Pfad steht hier in 'remote', die Skripte kopieren nur auf
-# 'immich-crypt:'. Beide Passwort-Werte mit 'rclone obscure <wert>'
-# verschleiern (oder per 'rclone config' anlegen) - im Passwort-Manager
-# sichern, ohne sie ist der Restore unmoeglich.
+# 'immich-crypt:'. 'remote' braucht den S3-Namen des Buckets: bei Anlage in der
+# Hetzner Console ist das die generierte Bucket-ID (z. B.
+# hetzner:d2ebf17160e8c29f/immich), nicht der dort vergebene Name. Was der Key
+# tatsaechlich sieht: 'rclone lsd hetzner:' (README 'Fehlerbilder aus dem Log').
+#
+# Zwei lange Zufallswerte verwenden (Passwort + Salt) und obscured eintragen;
+# im Klartext duerfen sie nur in der Shell stehen, die sie erzeugt:
+#   PW=$(openssl rand -base64 24); SALT=$(openssl rand -base64 24)
+#   O1=$(rclone obscure "$PW")     # -> password
+#   O2=$(rclone obscure "$SALT")   # -> password2
+# (ohne rclone auf dem Host: docker compose run --rm --entrypoint rclone backup obscure ...)
+# 'rclone obscure' verschleiert nur gegen Mitlesen und verschluesselt nicht -
+# wer die Datei zusaetzlich schuetzen will, verschluesselt sie ganzzahlig
+# (Config-Passwort, README 'Setup auf dem Backup-Host').
+# Ohne beide Passphrasen ist der Immich-Restore aus S3 unmoeglich: im
+# Passwort-Manager sichern, getrennt vom Repo.
+# Defaults belassen (filename_encryption=standard, directory_encryption=true):
+# nach dem ersten Upload NIEMALS umstellen, sonst sind die verschluesselten
+# Objekt-/Verzeichnisnamen nicht mehr zu rekonstruieren.
 [immich-crypt]
 type = crypt
-remote = hetzner:homelab-backups/immich
+remote = hetzner:BUCKET-ID/immich
 password = YOUR_OBSCURED_PASSWORD
 password2 = YOUR_OBSCURED_SALT

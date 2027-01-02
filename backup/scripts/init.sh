@@ -14,12 +14,40 @@ if [ "$GDRIVE_ENABLED" = "yes" ]; then
   check_rclone_target "${GDRIVE_REPO#rclone:}" || die "GDrive-Zielpfad ungeeignet: ${GDRIVE_REPO#rclone:} (README 'Fehlerbilder aus dem Log')"
   check_rclone_target "$AIO_BORG_GDRIVE_REMOTE" || die "GDrive-Zielpfad ungeeignet: $AIO_BORG_GDRIVE_REMOTE (README 'Fehlerbilder aus dem Log')"
 
-  if restic -r "$GDRIVE_REPO" snapshots >/dev/null 2>&1; then
-    log "GDrive restic repository already initialized"
+  # Repo-Pruefung: 'cat config' liest genau ein Objekt und prueft damit
+  # Existenz UND Passwort. 'snapshots' dagegen listet den ganzen Ordner, und
+  # restics Kind-rclone haelt sich dabei an kein eigenes Budget (README
+  # 'Fehlerbilder aus dem Log') - dazu harte_grenze, damit ein Pacer-Sturm
+  # nicht lautlos bis TimeoutStartSec laeuft.
+  # Zuweisung nie direkt stehen lassen: lib.sh setzt 'set -eu', ein
+  # fehlgeschlagenes restic wuerde init.sh hier sofort und ohne Meldung
+  # beenden. Deshalb rc in der else-Abzweigung holen (Muster wie
+  # check_rclone_target).
+  if _ic_out=$(harte_grenze 300 restic -r "$GDRIVE_REPO" cat config 2>&1); then
+    _ic_rc=0
   else
-    log "initializing GDrive restic repository at $GDRIVE_REPO"
-    restic -r "$GDRIVE_REPO" init
+    _ic_rc=$?
   fi
+  case "$_ic_rc" in
+    0)
+      log "GDrive restic repository already initialized"
+      ;;
+    124)
+      die "GDrive restic repository nicht lesbar: Timeout nach 300 s - meist Kontingent/Netz am Kind-rclone (README 'Fehlerbilder aus dem Log')"
+      ;;
+    *)
+      case "$_ic_out" in
+        *"does not exist"*|*"IsNotExist"*|*"not a restic repository"*|*"no such file"*)
+          log "initializing GDrive restic repository at $GDRIVE_REPO"
+          harte_grenze 300 restic -r "$GDRIVE_REPO" init \
+            || die "GDrive restic init fehlgeschlagen: $GDRIVE_REPO"
+          ;;
+        *)
+          die "GDrive restic repository nicht lesbar: $_ic_out"
+          ;;
+      esac
+      ;;
+  esac
 fi
 
 if [ "$S3_ENABLED" = "yes" ]; then

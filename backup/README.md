@@ -518,7 +518,7 @@ docker compose build
 docker compose run --rm backup /scripts/init.sh
 ```
 
-`init.sh` prüft nur die Remotes **aktiverter** Ziele, initialisiert das GDrive-restRepo und das lokale S3-restRepo. Alle Prüfungen laufen mit `RCLONE_PROBE_FLAGS` (kurzes Budget: 15 s Connect, 30 s pro Anfrage, 1 Retry) — die langen Wartezeiten von `RCLONE_NET_FLAGS` sind für die Copys gedacht und würden einen Netzhäng sonst 15 min pro Prüfung anzeigen lassen. Der erste Backup-Lauf kopiert das lokale S3-Repo anschließend nach Hetzner S3.
+`init.sh` prüft nur die Remotes **aktiverter** Ziele, initialisiert das GDrive-restRepo und das lokale S3-restRepo. Alle **rclone**-Prüfungen laufen mit `RCLONE_PROBE_FLAGS` (kurzes Budget: 15 s Connect, 30 s pro Anfrage, 1 Retry) — die langen Wartezeiten von `RCLONE_NET_FLAGS` sind für die Copys gedacht und würden einen Netzhäng sonst 15 min pro Prüfung anzeigen lassen. Die **restic**-Prüfung des GDrive-Repos ist davon unabhängig begrenzt (`cat config` unter `harte_grenze 300`), weil restic sein eigenes rclone startet: Abschnitt „restic bringt sein eigenes rclone mit". Der erste Backup-Lauf kopiert das lokale S3-Repo anschließend nach Hetzner S3.
 
 **Reihenfolge einhalten** — die Buckets müssen *vor* dem ersten Upload existieren und gehärtet sein, sonst landen Objekte ohne Object Lock/Default-Retention im Bucket und sind danach nicht mehr geschützt:
 
@@ -851,6 +851,7 @@ Die Meldungen des ersten realen Laufs (02.01.2027) und seiner Diagnose-Befehle �
 | `CRITICAL: Invalid value when setting --bwlimit from environment variable RCLONE_BWLIMIT="": parsing "" as fs.BwTimetable failed: empty string` | rclone liest `RCLONE_*`-Variablen **selbst** — und `compose` gab `RCLONE_BWLIMIT` immer, vorher als **leeren** String. `lib.sh` entfernt die Variable für eigene Aufrufe, aber jeder Aufruf, der `lib.sh` umgeht (`docker compose run --rm --entrypoint rclone …`), lief in die Falle | `compose`-Default ist `off` (= rclones eigene Schreibweise für „kein Limit“); `lib.sh` entfernt die Variable weiter, wenn kein Limit gesetzt ist |
 | `operation error S3: ListObjectsV2 … api error AccessDenied: UnknownError` | Der angegebene **Bucket-Name** existiert für diesen Key nicht. Bei in der Hetzner Console angelegten Buckets ist der S3-Name die **generierte Bucket-ID** (z. B. `d2ebf17160e8c29f`), der dort vergebene Name nur ein Label; Ceph antwortet auf „gibt es nicht / gehört dir nicht" mit 403, **nie** mit `NoSuchBucket` | Namen mit `rclone lsd hetzner:` ablesen und in `.env` + `config/rclone.conf` eintragen (siehe unten: „Bucket-Name ist die Bucket-ID"); `init.sh` meldet den Fall beim Setup als Hinweis mit genau diesem Abgleich |
 | `init.sh` bleibt bei `checking rclone remote 'gdrive'` stehen (minutenlang, ohne Meldung) | Kein Hänger im Skript: der Check lief mit dem **Copy**-Budget (`--timeout 5m --retries 3` → bis ~15 min pro Prüfung), sichtbar wird der Grund (gedrosselter Remote, Netzhänger, abgelaufener Token) also erst ganz am Ende | Prüfungen nutzen `RCLONE_PROBE_FLAGS` (15 s/30 s, 1 Retry), Copys behalten das lange Budget; Diagnose: `docker compose run --rm backup -c '. /scripts/lib.sh && rclone about gdrive: --timeout 30s -vv'` |
+| `init.sh` meldet `checking rclone remote „gdrive"` und dann minutenlang nichts; `docker top <container>` zeigt `restic -r rclone:gdrive:… cat config` als Kindprozess | **restics eigenes rclone** ist nicht unser rclone: restic spawn `rclone serve restic --stdio` und gibt dabei keines unserer Flags mit — das Kind läuft mit rclones Default-Budget (5 min pro Transaktion, 3 Retries, dazu der Pacer), und sein Log geht auf stderr, das restic verschluckt. Nach `userRateLimitExceeded` (geteilter OAuth-Client) sitzt es lautlos im Pacer | Repo-Prüfung liest ein Objekt statt zu listen (`cat config`) und läuft unter `harte_grenze` (300 s); Diagnose im Abschnitt „restic bringt sein eigenes rclone mit" |
 | `googleapi: Error 403: User rate limit exceeded` | **Request**-Tageskontingent des geteilten rclone-OAuth-Clients erschöpft — nicht Bandbreite, nicht Speicher. Typisch im Erstlauf, wenn restic das Repo komplett gelistet und hochgeladen hat, und danach für die Borg-Kopie keine Requests mehr übrig sind | siehe unten: „GDrive-Kontingent im Erstlauf" |
 
 **Bucket-Name ist die Bucket-ID.** `403 AccessDenied: UnknownError` auf einen Bucket ist fast immer ein Namensproblem, kein Berechtigungsproblem: Hetzner vergibt den **S3-Namen** selbst — bei in der Console angelegten Buckets ist das die generierte ID (`d2ebf17160e8c29f`, `4lehakca8wyh666hr73y`, …), der in der Console eingegebene Name ist nur ein Label. Maßgeblich ist, was der Key tatsächlich sieht:
@@ -908,6 +909,28 @@ docker compose run --rm --entrypoint rclone backup lsf hetzner:homelab-backups/r
 - **Dauerhaft: eigener OAuth-Client.** In der Google Cloud Console ein Projekt mit *Google Drive API* + OAuth-Client („Desktop app") anlegen und `client_id`/`client_secret` in den `gdrive`-Remote schreiben (`rclone config` auf dem Host, `config/rclone.conf.example`), dann gilt das deutlich höhere Kontingent des eigenen Projekts (rclone-Doku: „Creating your own Client ID").
 - **Danach beruhigt es sich von selbst:** `RESTIC_CACHE_DIR=/cache` ist ein benanntes Volume, die Repo-Caches bleiben also über Läufe erhalten; spätere Läufe übertragen nur Änderungen und brauchen sehr viel weniger Requests.
 - **Hilft nicht:** `RCLONE_BWLIMIT` (Rate in Bytes/s, kein Request-Kontingent) und `--max-transfer` (harter Abbruch mitten im restic-Lauf → `note_failure`). „Kein Limit“ heißt in der `.env` weiterhin leer lassen — `compose` übergibt dann `off`; ein **leerer** Wert in der Env wäre selbst ein Fehler (siehe Tabelle oben).
+
+**restic bringt sein eigenes rclone mit.** Für `restic -r rclone:…` startet restic einen eigenen `rclone serve restic --stdio`-Prozess. Der erbt **keine** unserer Flags — weder `RCLONE_NET_FLAGS` noch `RCLONE_PROBE_FLAGS`, weil restic die Befehlszeile selbst baut. Er läuft damit nach rclones Vorgaben (5 min pro Transaktion, 3 Retries, `--low-level-retries 10`) und zusätzlich im Pacer, der Kontingent-Fehler minutlang retryt. Sein Log geht auf stderr, und weil der stdio-Kanal des Protokolls gehört, verschluckt restic es: von außen ist das ein lautloser Hänger, der erst an `TimeoutStartSec` endet. Drei Konsequenzen:
+
+- **Prüfung hängt nicht an restics Kind:** `init.sh` prüft das GDrive-Repo mit `restic cat config` (genau ein Objekt, prüft Existenz *und* Passwort) statt `restic snapshots` (listet den ganzen Ordner) und verpackt das in `harte_grenze 300` (lib.sh; `timeout` ist ein BusyBox-Applet).
+- **Hebel für das Kind sind die `RCLONE_*`-Variablen** (`RCLONE_TIMEOUT`, `RCLONE_CONTIMEOUT`, `RCLONE_RETRIES`) — explizit gesetzte Flags gewinnen immer, die großen Copys behalten also ihr langes Budget. Für einen einzelnen Diagnose-Lauf setzen, nicht dauerhaft in der Compose-Env: ein 30-s-Transaktions-Timeout wäre für stundenlange Uploads zu knapp.
+- **Diagnose von außen:** `docker top <container>` (zeigt den Kindprozess samt Argumenten), dann sichtbar machen:
+
+```bash
+cd /srv/homelab/backup
+docker compose run --rm backup -c \
+  '. /scripts/lib.sh && RCLONE_VERBOSE=2 restic -v 3 -r "$GDRIVE_REPO" cat config 2>&1 | tail -40'
+```
+
+Dazu die `set -eu`-Falle, die genau hier zuschlägt: `lib.sh` setzt `set -eu`, deshalb beendet `x=$(restic …)` bei Fehler das Skript **ohne Meldung** (der Befehl steckte in einer Zuweisung, nicht in einer Bedingung). Rückgabewert deshalb immer über die Bedingung holen — Muster `check_rclone_target`:
+
+```sh
+if _out=$(harte_grenze 300 restic -r "$GDRIVE_REPO" cat config 2>&1); then
+  _rc=0
+else
+  _rc=$?
+fi
+```
 
 ### Automatisierung (systemd, auf dem Docker-Host)
 

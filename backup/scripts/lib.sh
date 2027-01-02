@@ -133,6 +133,27 @@ esac
 # Ueberschreiben. Unquoted verwenden: RCLONE_PROBE_FLAGS
 RCLONE_PROBE_FLAGS="$RCLONE_NET_FLAGS --contimeout 15s --timeout 30s --retries 1 --low-level-retries 2"
 
+# harte_grenze <sekunden> <befehl ...> - Begrenzung fuer Befehle, deren
+# Zeitbudget man nicht selbst in der Hand hat. Noetig vor allem fuer restic
+# gegen eine rclone-Remote: restic spawn dafuer 'rclone serve restic --stdio'
+# und gibt KEINES unserer Flags mit, das Kind laeuft mit rclones
+# Default-Budget (5 min pro Transaktion, 3 Retries) und sein Log geht auf
+# stderr, das restic verschluckt - ein Pacer-Sturm nach GDrive-Kontingent ist
+# damit von aussen ein lautloser Haenger. Hebel fuer das Kind sind nur die
+# RCLONE_*-Env-Variablen (explizite Flags gewinnen immer, die Copys behalten
+# also ihr langes Budget). timeout ist ein BusyBox-Applet; fehlendes timeout
+# laesst den Befehl ohne Grenze laufen (Units sind dann ueber TimeoutStartSec
+# begrenzt, manuelle Laeufe nicht - deshalb Pruefung nicht ohne Not entfernen).
+harte_grenze() {
+  _hg_secs=$1
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$_hg_secs" "$@"
+  else
+    "$@"
+  fi
+}
+
 # Frische-Check fuer App-erzeugte Dumps/Exporte (Immich-DB-Dumps,
 # Paperless-Export): Die Apps erzeugen ihre DB-Backups selbst, der Stack
 # kopiert nur Dateien. Rueckgabe 0 = mindestens eine Datei juenger als $2

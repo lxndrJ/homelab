@@ -100,19 +100,23 @@ VPS_S3_DEST="${S3_RCLONE_REMOTE:-hetzner}:${VPS_S3_PATH:-homelab-vps/strato}"
 
 # rclone-Robustheit: Connection-/IO-Timeouts und Retries, damit ein haengender
 # Remote-Aufruf (S3/GDrive) den Lauf nicht unbegrenzt blockiert. RCLONE_BWLIMIT
-# (z. B. "20M", leer = unlimitiert) schuetzt den Uplink im Backup-Fenster.
-# Unquoted verwenden: RCLONE_NET_FLAGS
+# (z. B. "20M") schuetzt den Uplink im Backup-Fenster; "off" oder leer bedeutet
+# "kein Limit". Unquoted verwenden: RCLONE_NET_FLAGS
 RCLONE_NET_FLAGS="--contimeout 30s --timeout 5m --retries 3 --low-level-retries 10"
-if [ -n "${RCLONE_BWLIMIT:-}" ]; then
-  RCLONE_NET_FLAGS="$RCLONE_NET_FLAGS --bwlimit $RCLONE_BWLIMIT"
-else
-  # rclone liest RCLONE_*-Env-Variablen zusaetzlich selbst: ein LEERES
-  # RCLONE_BWLIMIT (compose setzt die Variable immer, Default "") bricht
-  # jeden rclone-Aufruf mit "Invalid value ... --bwlimit" ab - auch wenn
-  # hier gar kein Flag gesetzt wuerde. Leere Variable daher entfernen,
-  # kein Subprocess (rclone, restic-rclone-Backend) darf sie sehen.
-  unset RCLONE_BWLIMIT
-fi
+case "${RCLONE_BWLIMIT:-off}" in
+  off|Off|OFF|"")
+    # rclone liest RCLONE_*-Env-Variablen zusaetzlich selbst und lehnt ein
+    # LEERES Argument ab (CRITICAL "Invalid value when setting --bwlimit from
+    # environment variable RCLONE_BWLIMIT ... empty string") - auch bei
+    # Kindprozessen (rclone, restics rclone:-Backend) und ohne unser Flag.
+    # Ohne Limit daher aus der Env entfernen; compose liefert fuer diesen
+    # Fall "off" (rclones eigene Schreibweise dafuer).
+    unset RCLONE_BWLIMIT
+    ;;
+  *)
+    RCLONE_NET_FLAGS="$RCLONE_NET_FLAGS --bwlimit $RCLONE_BWLIMIT"
+    ;;
+esac
 
 # Frische-Check fuer App-erzeugte Dumps/Exporte (Immich-DB-Dumps,
 # Paperless-Export): Die Apps erzeugen ihre DB-Backups selbst, der Stack

@@ -30,7 +30,7 @@ VPS_STRATO_STACK_DIR="${VPS_STRATO_STACK_DIR:-/opt/zuendgeist}"
 # Space-getrennte relative Pfade unterhalb des Stack-Dirs ( intentionally
 # unquoted in der for-Schleife). An die reale Stack-Struktur anpassen.
 VPS_STRATO_SYNC_PATHS="${VPS_STRATO_SYNC_PATHS:-offenba/backup ghost-content compose.yml .env}"
-VPS_S3_DEST="${S3_RCLONE_REMOTE:-hetzner}:${VPS_S3_PATH:-homelab-vps/strato}"
+# VPS_S3_DEST kommt aus lib.sh (dort auch von init.sh geprueft)
 STAGING=/data/vps-staging
 SSH_KEY=/config/ssh-vps/id_ed25519
 # SSH_OPTS ist absichtlich unquoted (mehrere Optionen, ein Wert)

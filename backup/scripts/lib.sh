@@ -17,6 +17,37 @@ if [ -z "${RCLONE_CONFIG:-}" ] || [ ! -f "$RCLONE_CONFIG" ]; then
   die "RCLONE_CONFIG missing: ${RCLONE_CONFIG:-unset}"
 fi
 
+# rclone kann die Config nicht in den Mount zurueckschreiben: compose mountet
+# ./config/rclone.conf als EINZELNE Datei (read-only), und rclone speichert
+# atomar, indem es die vorhandene Datei umbenennt. Ein rename() auf einen
+# Mountpoint ist unmoeglich (egal ob ro/rw) -> "rename /config/rclone.conf
+# ...: device or resource busy", nach 10 Versuchen eine ERROR-Zeile "Failed to
+# save config after 10 tries" - immer dann, wenn ein GDrive-Access-Token
+# erneuert wird. Jeder Lauf arbeitet deshalb auf einer Kopie: /dev/shm ist im
+# Container tmpfs (RAM, nie auf der Host-Disk, mit dem Container weg), /tmp nur
+# als Fallback. Bewusst kein TMPDIR und keine .env-Variable: ein Secret-Dump
+# darf nicht auf einen Host-Bind-Mount wandern koennen, und die Regel "jede zur
+# Laufzeit gelesene Variable muss in compose unter environment: stehen" waere
+# sonst nur scheinbar erfuellt. Bewusst auch kein Cleanup-trap: lib.sh wird vor
+# allen Skripten gesourct und wuerde ihren EXIT-trap ueberschreiben
+# (restore-check.sh setzt einen eigenen). Die Config im Repo bleibt die
+# dauerhafte und die einzige, die je geaendert wird - Google rotiert den
+# Refresh-Token eines Web-OAuth-Clients nicht, ein erneuertes Access-Token
+# verliert mit der Kopie also nichts.
+# Exportieren: auch restics rclone:-Backend (RESTIC_REPOSITORY_GDRIVE) und alle
+# Kindprozesse muessen dieselbe Kopie sehen.
+RCLONE_CFG_DIR=/tmp
+if [ -w /dev/shm ]; then
+  RCLONE_CFG_DIR=/dev/shm
+fi
+RCLONE_RUN_CONFIG="$RCLONE_CFG_DIR/rclone.conf.$$"
+( umask 077; cp "$RCLONE_CONFIG" "$RCLONE_RUN_CONFIG" ) \
+  || die "konnte RCLONE_CONFIG nicht nach $RCLONE_RUN_CONFIG kopieren"
+chmod 600 "$RCLONE_RUN_CONFIG" \
+  || die "chmod 600 auf $RCLONE_RUN_CONFIG fehlgeschlagen"
+RCLONE_CONFIG="$RCLONE_RUN_CONFIG"
+export RCLONE_CONFIG
+
 # Backup-Ziele: ALLE Quellen gehen auf alle aktivierten Ziele. Beide Ziele sind
 # per .env einzeln abschaltbar (BACKUP_TARGET_GDRIVE / BACKUP_TARGET_S3, z. B.
 # wenn das GDrive-Kontingent endet). Alles ausser "yes" bedeutet deaktiviert;
@@ -61,6 +92,12 @@ S3_LOCK_FLAGS="--s3-object-lock-mode COMPLIANCE --s3-object-lock-retain-until-da
 # Konfiguration ([immich-crypt] remote = hetzner:homelab-backups/immich).
 IMMICH_S3_CRYPT_DEST="${IMMICH_S3_CRYPT_REMOTE:-immich-crypt}:"
 
+# VPS-Ziel: eigener Bucket (homelab-vps), damit der VPS-Stack nicht mit den
+# Host-Daten in einem Topf liegt. Einmal komponieren, drei Leser: init.sh
+# prueft den Pfad (nur bei eingerichtetem Job), vps-backup.sh schreibt
+# dorthin, restore-check.sh vergleicht das Staging dagegen.
+VPS_S3_DEST="${S3_RCLONE_REMOTE:-hetzner}:${VPS_S3_PATH:-homelab-vps/strato}"
+
 # rclone-Robustheit: Connection-/IO-Timeouts und Retries, damit ein haengender
 # Remote-Aufruf (S3/GDrive) den Lauf nicht unbegrenzt blockiert. RCLONE_BWLIMIT
 # (z. B. "20M", leer = unlimitiert) schuetzt den Uplink im Backup-Fenster.
@@ -85,6 +122,38 @@ fi
 dir_has_recent_file() {
   [ -d "$1" ] || return 1
   [ -n "$(find "$1" -type f -mtime -"$2" 2>/dev/null | head -n 1)" ]
+}
+
+# Prueft einen rclone-ZIELPFAD, BEVOR Daten fliegen sollen. Liegt am Zielpfad
+# ein gleichnamiges OBJEKT (z. B. ein "Ordner", der je nach Tool ohne
+# schliessenden Slash als 0-Byte-Objekt angelegt wurde), bricht JEDER Copy
+# darauf mit "Failed to create file system for '<ziel>': is a file not a
+# directory" ab - erst mitten im Lauf, waehrend die uebrigen Ziele schon
+# kopiert wurden. Die Remote-Pruefung auf der Wurzel ('lsd remote:') faengt das
+# nicht, weil sie nur Bucket bzw. Drive-Root sieht. 'lsf --max-depth 1' ist
+# genau der NewFs-Schritt, an dem spaeter jeder Copy haengt, und kostet eine
+# LIST. Rueckgabe 1 NUR bei diesem Befund; andere Fehler (Ordner beim Erstlauf
+# noch nicht vorhanden, AccessDenied, Netzwerk) bleiben ein Hinweis - dafuer
+# prueft init.sh die Erreichbarkeit der Remotes separat. Der Text wird auch im
+# Erfolgsfall geprueft, damit der Befund nicht untergeht, falls rclone ihn je
+# nach Version auf stdout und mit Exit 0 meldet. Kein 'local' (Bashismus):
+# Unterstrich-Praefix genuegt als Namensraum fuer die zwei globalen Variablen.
+check_rclone_target() {
+  if _crct_out=$(rclone lsf "$1" --max-depth 1 $RCLONE_NET_FLAGS 2>&1); then
+    _crct_rc=0
+  else
+    _crct_rc=$?
+  fi
+  case "$_crct_out" in
+    *"is a file not a directory"*)
+      log "CRITICAL: Zielpfad '$1' ist ein Objekt, kein Ordner/Prefix - dorthin kann rclone nichts kopieren"
+      return 1
+      ;;
+  esac
+  if [ "$_crct_rc" -ne 0 ]; then
+    log "Hinweis: Zielpfad '$1' nicht bestaetigt: $(printf '%s' "$_crct_out" | tr '\n' ' ' | cut -c1-160)"
+  fi
+  return 0
 }
 
 restic_unlock() {

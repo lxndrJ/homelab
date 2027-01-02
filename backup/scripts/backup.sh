@@ -153,8 +153,10 @@ else
   fi
   if [ "$S3_ENABLED" = "yes" ]; then
     log "copying Immich to S3 via rclone crypt '$IMMICH_S3_CRYPT_DEST' (kein Staging)"
+    # --exclude-from ist das rclone-Flag; --exclude-file heisst das Flag nur bei
+    # restic (siehe backup_source). Dasselbe File, zwei Engines, zwei Flag-Namen.
     rclone copy /data/immich "$IMMICH_S3_CRYPT_DEST" \
-      --exclude-file /config/excludes/immich.txt --create-empty-src-dirs \
+      --exclude-from /config/excludes/immich.txt --create-empty-src-dirs \
       $S3_LOCK_FLAGS $RCLONE_NET_FLAGS \
       || note_failure immich-s3-copy
   fi

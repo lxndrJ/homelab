@@ -145,6 +145,11 @@ Objekte ohne Object Lock im Bucket):
    docker compose build
    docker compose run --rm backup /scripts/init.sh
    ```
+   `init.sh` prüft beide Remote-Roots **und** alle Zielpfade, bevor Daten
+   fließen: liegt am Zielpfad ein gleichnamiges Objekt (in der Console
+   angelegter „Ordner“ ohne schließenden `/`), bricht später jeder
+   `rclone copy` mit `is a file not a directory`. Fehlerbilder und Fixes:
+   README „Betrieb → Fehlerbilder aus dem Log“.
 5. **Alerts**: `monitoring/prometheus-alerts.yml` in Prometheus einbinden
    (README „Monitoring → Einrichtung").
 6. **Ersten Backup-Lauf MANUELL in tmux/screen** (nicht per Timer/Unit —
@@ -154,6 +159,11 @@ Objekte ohne Object Lock im Bucket):
    tmux new -s backup
    cd /srv/homelab/backup && docker compose run --rm backup /scripts/backup.sh
    ```
+   Der Erstlauf scheitert häufig am GDrive-**Request**-Kontingent
+   (`User rate limit exceeded`), nicht an der Bandbreite: Lauf am nächsten
+   Tag erneut starten (restic/rclone setzen fort) oder eigenen
+   OAuth-Client in die `gdrive`-Remote eintragen — README „GDrive-Kontingent
+   im Erstlauf“.
 7. **Timer scharf** — Skript erneut mit `-e` (idempotent) oder direkt:
    ```bash
    sudo sh backup/install/backup-host.sh -e

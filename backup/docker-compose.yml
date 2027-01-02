@@ -27,7 +27,12 @@ services:
       AIO_BORG_S3_PATH: "${AIO_BORG_S3_PATH:-homelab-backups/nextcloud-aio-borg}"
       S3_OBJECT_LOCK_DAYS: "${S3_OBJECT_LOCK_DAYS:-30}"
       IMMICH_S3_CRYPT_REMOTE: "${IMMICH_S3_CRYPT_REMOTE:-immich-crypt}"
-      RCLONE_BWLIMIT: "${RCLONE_BWLIMIT:-}"
+      # "off" ist rclones eigene Schreibweise fuer "kein Limit". NIEMALS leer
+      # lassen: rclone liest RCLONE_*-Variablen selbst und lehnt ein leeres
+      # Argument ab ("Invalid value when setting --bwlimit from environment
+      # variable RCLONE_BWLIMIT: parsing empty string as fs.BwTimetable failed")
+      # - das trifft auch Aufrufe, die lib.sh umgehen (--entrypoint rclone).
+      RCLONE_BWLIMIT: "${RCLONE_BWLIMIT:-off}"
       # Eigenes Limit fuer den VPS-Pull (ueberschreibt RCLONE_BWLIMIT dort).
       VPS_RCLONE_BWLIMIT: "${VPS_RCLONE_BWLIMIT:-}"
       # Temporaeres Verzeichnis fuer restore.sh s3 und restore-check.sh

@@ -162,7 +162,6 @@ fi
 # VPS-Pull-Job: nur pruefbar, wenn er eingerichtet ist (Muster wie
 # vps-backup.sh - nicht eingerichtet heisst still ueberspringen).
 if [ -n "${VPS_STRATO_SSH:-}" ] && [ "$S3_ENABLED" = "yes" ]; then
-  VPS_S3_DEST="${S3_RCLONE_REMOTE:-hetzner}:${VPS_S3_PATH:-homelab-vps/strato}"
   offsite_complete vps-s3 /data/vps-staging "$VPS_S3_DEST"
 fi
 

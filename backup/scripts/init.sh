@@ -27,8 +27,9 @@ if [ "$S3_ENABLED" = "yes" ]; then
   log "checking rclone remote '$s3remote'"
   rclone lsd "$s3remote:" --max-depth 1 $RCLONE_PROBE_FLAGS >/dev/null || die "rclone remote '$s3remote' not reachable (check config/rclone.conf and S3 credentials)"
 
-  # Dieselbe Pruefung wie bei GDrive, fuer alle drei S3-Praefixe (restic-Repo,
-  # AIO-Borg-Kopie, Immich-crypt-Ziel der crypt-Remote).
+  # Dieselbe Pruefung wie bei GDrive, fuer die drei Daten-Praefixe des Buckets
+  # (restic-Repo, AIO-Borg-Kopie, Immich-crypt-Ziel). Das vierte Praefix
+  # ('strato/') kommt unten separat, nur wenn der Pull-Job eingerichtet ist.
   for ziel in "$S3_REMOTE" "$AIO_BORG_REMOTE" "$IMMICH_S3_CRYPT_DEST"; do
     check_rclone_target "$ziel" || die "S3-Zielpfad ungeeignet: $ziel (README 'Fehlerbilder aus dem Log')"
   done

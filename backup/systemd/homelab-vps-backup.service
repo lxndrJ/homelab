@@ -1,5 +1,5 @@
 [Unit]
-Description=Homelab VPS-Backup (Strato-Pull -> Hetzner-Bucket homelab-vps)
+Description=Homelab VPS-Backup (Strato-Pull -> Hetzner S3, VPS-Praefix)
 Requires=docker.service
 After=docker.service
 

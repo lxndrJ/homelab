@@ -1,6 +1,6 @@
 #!/bin/sh
-# Pull-Backup des Strato-VPS (Ghost/Umami/Traefik-Stack) in den separaten
-# Object-Lock-Bucket homelab-vps. Laeuft IM Backup-Container (openssh-client
+# Pull-Backup des Strato-VPS (Ghost/Umami/Traefik-Stack) in das VPS-Praefix
+# (strato/) des Object-Lock-Buckets. Laeuft IM Backup-Container (openssh-client
 # und rsync kommen aus dem Dockerfile). Sicherheitsmodell: Auf dem VPS liegen
 # KEINE Backup-Credentials - der SSH-Key ist dort per authorized_keys
 # (from=/restrict, optional Forced Command) beschraenkt, die S3-Keys gibt es

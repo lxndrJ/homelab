@@ -43,7 +43,7 @@ object_lock_retain_until_date = 30d
 # Der Ziel-Pfad steht hier in 'remote', die Skripte kopieren nur auf
 # 'immich-crypt:'. 'remote' braucht den S3-Namen des Buckets: bei Anlage in der
 # Hetzner Console ist das die generierte Bucket-ID (z. B.
-# hetzner:d2ebf17160e8c29f/immich), nicht der dort vergebene Name. Was der Key
+# hetzner:a1b2c3d4e5f6a7b8/immich), nicht der dort vergebene Name. Was der Key
 # tatsaechlich sieht: 'rclone lsd hetzner:' (README 'Fehlerbilder aus dem Log').
 #
 # Zwei lange Zufallswerte verwenden (Passwort + Salt) und obscured eintragen;

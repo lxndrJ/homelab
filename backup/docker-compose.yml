@@ -59,7 +59,11 @@ services:
       VPS_STRATO_SYNC_PATHS: "${VPS_STRATO_SYNC_PATHS:-offenba/backup ghost-content compose.yml .env}"
       VPS_UMAMI_DB_CONTAINER: "${VPS_UMAMI_DB_CONTAINER:-}"
       VPS_UMAMI_DB_USER: "${VPS_UMAMI_DB_USER:-umami}"
-      VPS_S3_PATH: "${VPS_S3_PATH:-homelab-vps/strato}"
+      # Praefix des VPS-Ziels inkl. Bucket ("S3-Name/Praefix"), seit 01/2027 das
+      # selbe Bucket wie die uebrigen Praefixe. Fallback ist ein Platzhalter:
+      # in der .env muss der tatsaechliche S3-Name stehen (Console-Anlage:
+      # Bucket-ID), sonst antwortet Ceph mit 403 AccessDenied.
+      VPS_S3_PATH: "${VPS_S3_PATH:-BUCKET-ID/strato}"
       KEEP_DAILY: "${KEEP_DAILY:-7}"
       KEEP_WEEKLY: "${KEEP_WEEKLY:-4}"
       KEEP_MONTHLY: "${KEEP_MONTHLY:-12}"

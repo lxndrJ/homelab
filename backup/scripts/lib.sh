@@ -92,11 +92,19 @@ S3_LOCK_FLAGS="--s3-object-lock-mode COMPLIANCE --s3-object-lock-retain-until-da
 # Konfiguration ([immich-crypt] remote = hetzner:homelab-backups/immich).
 IMMICH_S3_CRYPT_DEST="${IMMICH_S3_CRYPT_REMOTE:-immich-crypt}:"
 
-# VPS-Ziel: eigener Bucket (homelab-vps), damit der VPS-Stack nicht mit den
-# Host-Daten in einem Topf liegt. Einmal komponieren, drei Leser: init.sh
-# prueft den Pfad (nur bei eingerichtetem Job), vps-backup.sh schreibt
-# dorthin, restore-check.sh vergleicht das Staging dagegen.
-VPS_S3_DEST="${S3_RCLONE_REMOTE:-hetzner}:${VPS_S3_PATH:-homelab-vps/strato}"
+# VPS-Ziel: Praefix "strato/" im selben Bucket (Entscheidung 01/2027: ein
+# Bucket, vier Praefixe - restic/, nextcloud-aio-borg/, immich/, strato/).
+# Object Lock, Default-Retention und Lifecycle gelten bucket-weit, und
+# Hetzner-Keys gelten projektweit auf alle Buckets: ein zweites Bucket trennt
+# also weder Haertung noch Rechte, nur die Loss-Dimension bei einem
+# Loesch-Unfall. Die bleibt bewusst gemeinsam - auf den Lock-Bucket gehoert
+# ausschliesslich rclone copy ohne --delete (AGENTS), und die Praefixe sind
+# verschieden. Fallback unten ist ein Platzhalter: in der .env muss der
+# tatsaechliche S3-Name stehen (Console-Anlage: Bucket-ID).
+# Einmal komponieren, drei Leser: init.sh prueft den Pfad (nur bei
+# eingerichtetem Job), vps-backup.sh schreibt dorthin, restore-check.sh
+# vergleicht das Staging dagegen.
+VPS_S3_DEST="${S3_RCLONE_REMOTE:-hetzner}:${VPS_S3_PATH:-BUCKET-ID/strato}"
 
 # rclone-Robustheit: Connection-/IO-Timeouts und Retries, damit ein haengender
 # Remote-Aufruf (S3/GDrive) den Lauf nicht unbegrenzt blockiert. RCLONE_BWLIMIT

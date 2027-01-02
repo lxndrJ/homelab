@@ -130,12 +130,15 @@ Objekte ohne Object Lock im Bucket):
 1. **Secrets**: `backup/config/restic-password` + `backup/config/rclone.conf`
    aus den `.example`-Vorlagen, `chmod 600` — README „Setup auf dem Backup-Host".
    Ohne restic-Passwort ist kein Restore möglich; die Datei nie löschen.
-2. **S3-Buckets anlegen + härten** — README „S3-Bucket härten": beide Buckets
-   per `mc` im Docker (`docker pull minio/mc`), Object Lock **bei der
+2. **S3-Bucket anlegen + härten** — README „S3-Bucket härten": per
+   `mc` im Docker (`docker pull minio/mc`), Object Lock **bei der
    Erstellung** (die Hetzner Console kann das nicht), DefaultRetention
    COMPLIANCE 30 Tage, Lifecycle per `monitoring/s3-lifecycle.json`,
-   Lösch-Smoke-Test mit `--version-id`. **Beide** Buckets härten — der
-   VPS-Bucket ist genauso Lock-only.
+   Lösch-Smoke-Test mit `--version-id`. **Ein** Bucket genügt — die vier
+   Ziele sind Präfixe darin (`restic/`, `nextcloud-aio-borg/`, `immich/`,
+   `strato/`) und Lock/Retention/Lifecycle wirken bucket-weit, der VPS-Präfix
+   ist damit automatisch genauso Lock-only (README 'VPS-Backup', Entscheidung
+   01/2027).
    Danach die **S3-Namen** abfragen, die der Key wirklich sieht, und in
    `.env`/`rclone.conf` eintragen: bei in der Console angelegten Buckets ist
    das die **generierte Bucket-ID**, nicht der dort vergebene Name

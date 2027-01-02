@@ -72,11 +72,11 @@ flowchart LR
         GD2["nextcloud-aio-borg/<br/>verschachtelt im Repo-Root"]
     end
 
-    subgraph S3["Hetzner S3 — Object Lock COMPLIANCE 30 Tage"]
-        S3R["Bucket homelab-backups<br/>restic/"]
-        S3I["Bucket homelab-backups<br/>immich/ (rclone-crypt)"]
-        S3A["Bucket homelab-backups<br/>nextcloud-aio-borg/"]
-        S3V["Bucket homelab-vps<br/>strato/"]
+    subgraph S3["Hetzner S3 — EIN Bucket, Object Lock COMPLIANCE 30 Tage<br/>S3-Name = Bucket-ID (Console-Anlage)"]
+        S3R["Prefix restic/"]
+        S3I["Prefix immich/<br/>(rclone-crypt)"]
+        S3A["Prefix nextcloud-aio-borg/"]
+        S3V["Prefix strato/<br/>(VPS-Pull)"]
     end
 
     IMM -->|"Frische-Check der DB-Dumps, 48 h"| RESTIC
@@ -414,7 +414,7 @@ ls -lt /mnt/hdd/paperless/export 2>&1 | head -5
 - `rclone` lokal (einmalig für Tokens/Keys)
 - Remotes in `config/rclone.conf` für **alle aktivierten Ziele**: `gdrive`, `hetzner` und `immich-crypt` (siehe `config/rclone.conf.example`); bei `BACKUP_TARGET_GDRIVE=no` genügt `hetzner` + `immich-crypt`
 - Google-Konto mit ausreichendem Kontingent (nur bei aktiviertem GDrive-Ziel)
-- Hetzner-S3-Bucket mit Object Lock **bei Erstellung**, Default-Retention **COMPLIANCE** (mind. 30 Tage für Hiscox CyberClear) und Lifecycle-Regel — komplettes Setup inkl. Gegenprüfung: Abschnitt „S3-Bucket härten"
+- Hetzner-S3-Bucket mit Object Lock **bei Erstellung**, Default-Retention **COMPLIANCE** (mind. 30 Tage für Hiscox CyberClear) und Lifecycle-Regel — komplettes Setup inkl. Gegenprüfung: Abschnitt „S3-Bucket härten". **Ein** Bucket genügt (Entscheidung 01/2027): die vier Ziele sind Präfixe darin (`restic/`, `nextcloud-aio-borg/`, `immich/`, `strato/`) und Lock, Default-Retention sowie Lifecycle wirken bucket-weit — Details im Abschnitt „VPS-Backup auf einen fremden VPS
 - Separater Admin-Zugang für Bucket-Management (Object Lock, Default-Retention, Lifecycle, Bucket-Policy): bei Hetzner das Console-Konto mit domain-unabhängiger 2FA bzw. ein eigenes Projekt für die Backup-Buckets — **nicht** ein zweiter S3-Key im selben Projekt, der automatisch dieselben Rechte hätte (Details: Abschnitt „S3-Bucket härten")
 - S3-API-Tool für das einmalige Bucket-Setup: **MinIO Client per Docker** (`docker pull minio/mc`, keine Host-Installation) oder AWS CLI v2 — die Hetzner Console kann Object Lock, Default-Retention, Lifecycle und Bucket-Policy **nicht** setzen (beim Anlegen sind dort nur Location/Name/Visibility wählbar)
 
@@ -476,7 +476,7 @@ sh /tmp/host-inventory.sh | tee /tmp/inventar-$(hostname).txt
 1. **Wo hängt die Backup-HDD wirklich?** `.env.example` vermischt drei Wurzeln (`/srv/immich`, `/opt/paperless`, `/mnt/aio-backup/nextcloud-aio-borg`). Liegt die HDD z. B. unter `/mnt/hdd`, müssen `IMMICH_DATA`, `AIO_BORG_DIR`, `PAPERLESS_DATA`, `PAPERLESS_EXPORT_DIR`, `N8N_DATA`, `BAUKASTEN_QUEUE_DIR` und `TRAEFIK_CONFIG` auf die echten Pfade. Sonst legt Docker fehlende Bind-Mount-Quellen leer und root-gehörig an, und der Lauf endet mit `<tag>-empty`.
 2. **Liegen Staging und Quellen auf demselben Dateisystem wie `mountpoint="/srv"`?** Davon hängt der Alert `BackupStagingOutgrowsDisk` ab. Liegt `S3_STAGING_DIR` auf einer anderen Platte, muss der `mountpoint` in `monitoring/prometheus-alerts.yml` angepasst werden; das `fs`-Label von `backup_staging_bytes{path,fs}` zeigt in Grafana, wo die Bereiche tatsächlich liegen.
 
-**Schritt 1 — Hetzner-Buckets anlegen und härten** (von einem beliebigen Rechner mit `mc` oder AWS CLI, unabhängig von den Hosts): beide Buckets (`homelab-backups`, `homelab-vps`) mit Object Lock **bei der Erstellung**, `DefaultRetention` COMPLIANCE/30 Tage, Lifecycle-Regel und Smoke-Test mit `--version-id` → Abschnitt „S3-Bucket härten". S3-Key/Secret für `config/rclone.conf` bereitlegen. Die Hetzner Console reicht dafür nicht. Danach die **S3-Namen** notieren (`rclone lsd <remote>:`) — bei Console-angelegten Buckets ist das die generierte Bucket-ID, nicht der vergebene Name (README „Fehlerbilder aus dem Log").
+**Schritt 1 — Hetzner-Bucket anlegen und härten** (von einem beliebigen Rechner mit `mc` oder AWS CLI, unabhängig von den Hosts): **ein** Bucket mit Object Lock **bei der Erstellung**, `DefaultRetention` COMPLIANCE/30 Tage, Lifecycle-Regel und Smoke-Test mit `--version-id` → Abschnitt „S3-Bucket härten". Die vier Ziele sind Präfixe darin (`restic/`, `nextcloud-aio-borg/`, `immich/`, `strato/`); ein zweites Bucket für den VPS ist möglich, trennt aber weder Härtung noch Rechte (Keys gelten projektweit) — Entscheidung und Grund im Abschnitt „VPS-Backup auf einen fremden VPS".  S3-Key/Secret für `config/rclone.conf` bereitlegen. Die Hetzner Console reicht dafür nicht. Danach die **S3-Namen** notieren (`rclone lsd <remote>:`) — bei Console-angelegten Buckets ist das die generierte Bucket-ID, nicht der vergebene Name (README „Fehlerbilder aus dem Log").
 
 **Schritt 2 — KVM-/libvirt-Host.** Repo wie oben nach `/srv/homelab` clonen, dann:
 
@@ -562,12 +562,13 @@ PW=$(openssl rand -base64 24); SALT=$(openssl rand -base64 24)
 # Obscuren Wert im Container erzeugen (rclone 1.76.1 im Image, auf dem Host braucht es keinen)
 O1=$(docker compose run --rm --entrypoint rclone backup obscure "$PW")
 O2=$(docker compose run --rm --entrypoint rclone backup obscure "$SALT")
-# Bucket-ID aus 'rclone lsd hetzner:'
+# B = S3-Name des Buckets, nicht der Console-Name ('rclone lsd hetzner:')
+B=a1b2c3d4e5f6a7b8
 cat >> config/rclone.conf <<EOF
 
 [immich-crypt]
 type = crypt
-remote = hetzner:d2ebf17160e8c29f/immich
+remote = hetzner:$B/immich
 password = $O1
 password2 = $O2
 EOF
@@ -577,7 +578,7 @@ printf 'immich-crypt PW=%s\nimmich-crypt SALT=%s\n' "$PW" "$SALT"
 
 Die letzte Zeile schreibt die beiden Klartext-Passphrasen auf die Konsole, damit sie in den **Passwort-Manager** wandern — ohne sie ist der Immich-Bestand aus S3 nicht wiederherzustellen (`restore-check.sh` meldet `immich-crypt-readback`, wenn sie nicht mehr passen). In der `rclone.conf` stehen nur die obscured-Werte; `$PW`/`$SALT` bleiben in dieser Shell. Die Befehle stehen auf dem Host in der History (nicht im Container) — bei Bash mit vorangestelltem Leerzeichen ausführen oder die Sätze danach per `history -d` entfernen.
 
-- `remote` braucht den **S3-Namen** des Buckets (hier `d2ebf17160e8c29f`) und das Präfix `immich/` — Präfix nicht von Hand anlegen; `IMMICH_S3_CRYPT_REMOTE` in der `.env` muss dem Sektionsnamen entsprechen (Default `immich-crypt`).
+- `remote` braucht den **S3-Namen** des Buckets (`rclone lsd hetzner:`) und das Präfix `immich/` — Präfix nicht von Hand anlegen; `IMMICH_S3_CRYPT_REMOTE` in der `.env` muss dem Sektionsnamen entsprechen (Default `immich-crypt`).
 - **Keine Defaults ändern:** `filename_encryption = standard` und `directory_encryption = true` sind rclones Vorgaben und stehen deshalb nicht in der Datei. Nach dem ersten Upload **niemals** umstellen — die vorhandenen Objekt- und Verzeichnisnamen sind dann nicht mehr zu rekonstruieren, der Immich-Bestand ist verloren.
 - `rclone config` **im Container** funktioniert zum Anlegen nicht: die kopierte Config in `/dev/shm` (siehe „Fehlerbilder aus dem Log") verschwindet mit dem Container, das Ergebnis wäre weg.
 - Gegenprobe, bevor Daten fließen: `docker compose run --rm backup -c '. /scripts/lib.sh && rclone lsf immich-crypt:'` muss fehlerfrei leer enden (kein `AccessDenied`, kein `is a file not a directory` — das Präfix legt rclone selbst an).
@@ -589,7 +590,7 @@ Die letzte Zeile schreibt die beiden Klartext-Passphrasen auf die Konsole, damit
 
 ```bash
 cd /srv/homelab/backup
-B=d2ebf17160e8c29f; EP=https://fsn1.your-objectstorage.com
+B=a1b2c3d4e5f6a7b8; EP=https://fsn1.your-objectstorage.com   # B: rclone lsd hetzner:
 # 1) winziges Testobjekt durch die crypt-Remote (45d = absichtlich mehr als die Bucket-Default von 30d)
 docker compose run --rm backup -c '. /scripts/lib.sh && printf selftest > /tmp/t.txt && \
   rclone copy /tmp/t.txt immich-crypt:selftest/ \
@@ -712,7 +713,7 @@ Der Smoke-Test gilt für beide Tools (Object Lock wirkt bucket-weit, nicht pro C
 
 **Vorsicht bei `mc ilm rule add`:** Die Kurzform `--expire-days N` löscht **aktuelle** Objekte nach N Tagen — für ein Backup fatal. Für diesen Stack nur die JSON-Datei importieren, sie enthält ausschließlich `NoncurrentVersionExpiration`, `AbortIncompleteMultipartUpload` und `ExpiredObjectDeleteMarker`. Wer die Regeln einzeln setzen will: `mc ilm rule add --noncurrent-expire-days 35 hetzner/"$BUCKET"` und `mc ilm rule add --expire-delete-marker hetzner/"$BUCKET"` — `AbortIncompleteMultipartUpload` deckt die Kurzform nicht ab, dafür beim JSON-Import bleiben.
 
-Gilt genauso für den VPS-Bucket `homelab-vps` (Präfix `strato/`).
+Gilt genauso für das VPS-Präfix `strato/`: Lock, Default-Retention und Lifecycle sind **Bucket**-Eigenschaften — bei einem Bucket für alle vier Präfixe ist das bereits erledigt, ein zweites Bucket bräuchte dieselben drei Schritte erneut. Der VPS-Anteil ist der einzige, bei dem `NoncurrentVersionExpiration` regelmäßig greift (Stack-Dateien werden täglich überschrieben).
 
 **Warum die Default-Retention entscheidend ist:** Die Skripte setzen die Object-Lock-Header pro Objekt (`S3_LOCK_FLAGS` in `scripts/lib.sh`). Ohne Bucket-Default-Retention ist jedes Objekt **ungeschützt**, das ohne diese Header hochgeladen wurde — ein manuelles `rclone copy`, ein Upload mit einem anderen Tool oder eine künftige Skriptänderung. Die Default-Retention ist das eigentliche Sicherheitsnetz; Schritt 3 gehört zur Abnahme, nicht zu den Optionen.
 
@@ -729,9 +730,17 @@ Gilt genauso für den VPS-Bucket `homelab-vps` (Präfix `strato/`).
 **Gegen das Wachstum des Buckets hilft Lifecycle kaum:** restic-Packdateien und Borg-Segmente werden nie überschrieben, bleiben also dauerhaft *current* und werden von `NoncurrentVersionExpiration` nie erfasst. Der Bucket wächst append-only weiter, und das 1-TB-Inklusivkontingent gilt für **alle** Buckets des Hetzner-Accounts gemeinsam. Regelmäßig manuell prüfen (dafür gibt es keine API-Metrik):
 
 ```bash
-rclone size hetzner:homelab-backups
-rclone size hetzner:homelab-vps
+# Bucket gesamt und pro Praefix (ein Bucket, vier Praefixe). B ist der
+# S3-Name, nicht der Console-Name: 'rclone lsd hetzner:' zeigt ihn.
+B=a1b2c3d4e5f6a7b8
+rclone size "hetzner:$B"
+for p in restic nextcloud-aio-borg immich strato; do
+  printf '%-22s ' "$p"
+  rclone size --json "hetzner:$B/$p" | sed -n 's/.*"bytes"[^0-9]*\([0-9][0-9]*\).*/\1/p'
+done
 ```
+
+`rclone size` auf dem Bucket allein reicht nicht als Kontrolle: das VPS-Präfix wird täglich überschrieben und wächst damit am schnellsten — in der Gesamtzahl verschwindet sein Anteil (Spaltenweise nach Präfix trennt außerdem bei einem zweiten Bucket).
 
 **Zugriffsrechte bei Hetzner:** Standardmäßig gilt jedes S3-Key-Paar für **alle** Buckets desselben Projekts — mit Lese- *und* Schreibrechten (Hetzner-Doku). „Der Backup-Key darf nur upload/read" ist also kein Zustand, der von selbst entsteht, sondern muss gebaut und getestet werden:
 
@@ -855,7 +864,7 @@ curl -s -H "Authorization: Bearer $HCLOUD_TOKEN" \
   | jq -r '.object_storage_buckets[] | [.id, .name, (.datacenter.name // "?")] | @tsv'
 ```
 
-Die ID gehört in `S3_RCLONE_PATH`, `AIO_BORG_S3_PATH`, `VPS_S3_PATH` (`.env`) und in `remote` der `[immich-crypt]`-Section (`config/rclone.conf`) — die Beispielnamen in dieser Doku (`homelab-backups`, `homelab-vps`) stehen für den *Zweck*, nicht für den S3-Namen. Ist der Name richtig und es bleibt 403, bleiben zwei Ursachen: Key und Bucket in **verschiedenen Projekten** (Hetzner-Keys sind projektgebunden) oder `region`/`endpoint` im Remote passt nicht zum Datacenter des Buckets.
+Die ID gehört in `S3_RCLONE_PATH`, `AIO_BORG_S3_PATH`, `VPS_S3_PATH` (`.env`) und in `remote` der `[immich-crypt]`-Section (`config/rclone.conf`) — seit der Entscheidung 01/2027 alle vier mit **derselben** ID und verschiedenem Präfix — die Beispielnamen in dieser Doku (`homelab-backups`, `homelab-vps`) stehen für den *Zweck*, nicht für den S3-Namen. Ist der Name richtig und es bleibt 403, bleiben zwei Ursachen: Key und Bucket in **verschiedenen Projekten** (Hetzner-Keys sind projektgebunden) oder `region`/`endpoint` im Remote passt nicht zum Datacenter des Buckets.
 
 **Zielpfad ist ein Objekt (S3).** In den Befehlen steht `homelab-backups` für den **S3-Namen** des Buckets (`rclone lsd hetzner:`) — bei Console-Anlage ist das die Bucket-ID. Zuerst bestätigen, dass am Pfad wirklich ein Objekt liegt (`restic` muss in `CommonPrefixes` erscheinen, nicht in `Contents`):
 
@@ -1162,7 +1171,7 @@ Die Backup-Metrik wird erst nach einem erfolgreichen Lauf **aller aktivierten Zi
 
 Der Alert `BackupStagingOutgrowsDisk` vergleicht den 14-Tage-Trend mit dem aktuell freien Platz auf `/mnt/hdd` (`predict_linear`) und meldet sich, wenn das Staging innerhalb von 30 Tagen mehr Platz bräuchte, als frei ist. Annahme: beide Staging-Bereiche liegen auf `/mnt/hdd` — sonst den `mountpoint` in der Regel anpassen (das `fs`-Label der Metrik zeigt, wo sie wirklich liegen).
 
-Für das **Hetzner-Bucket** gibt es keine API-Metrik; Verbrauch manuell prüfen (`rclone size hetzner:homelab-backups`, `rclone size hetzner:homelab-vps`), das 1-TB-Inklusivkontingent gilt für alle Buckets des Accounts gemeinsam.
+Für das **Hetzner-Bucket** gibt es keine API-Metrik; Verbrauch manuell prüfen (`rclone size hetzner:<Bucket-ID>`, pro Präfix der Befehl im Abschnitt „S3-Bucket härten"), das 1-TB-Inklusivkontingent gilt für alle Buckets des Accounts gemeinsam — bei einem Bucket für alle vier Präfixe sowieso.
 
 ### Einrichtung
 
@@ -1309,11 +1318,11 @@ Für den STRATO-VPS (Webserver/Docker) ist keine Disk-Image-Sicherung vorgesehen
 - **Umami:** Postgres-Dump on-demand per SSH + `docker exec` durch `vps-backup.sh`
 - **Stack-Neubau:** zusätzlich Docker Compose und `.env`; die echte `.env` wird nicht ins Repo committed
 
-**Pull-Modell (`scripts/vps-backup.sh`, täglich 05:00):** Die Backup-VM holt die Daten per SSH/rsync vom VPS und kopiert sie per rclone in den separaten Bucket `homelab-vps`, Präfix `strato/`. **Auf dem VPS liegen keine Backup-Credentials** — der SSH-Key ist dort per `authorized_keys` (`restrict`, `from=`, optional Forced Command) beschränkt (Setup: `ssh/README.md`). Das Staging (`VPS_STAGING_DIR`) spiegelt den aktuellen Stand (`rsync --delete`); S3 bleibt append-only (`rclone copy` ohne `--delete`, Object-Lock-Header). Bucket-Anforderungen: Object Lock COMPLIANCE (mind. 30 Tage) **bei Erstellung**, Default-Retention und Lifecycle-Regel wie beim Haupt-Bucket (Abschnitt „S3-Bucket härten"), Bucket-Management über das Admin-Konto (Console, domain-unabhängige 2FA). Der Backup-Key hat bei Hetzner standardmäßig Lese- **und** Schreibrechte auf alle Buckets des Projekts — Least Privilege nur per separatem Projekt oder getesteter Bucket Policy. Der gleiche Hetzner-Account teilt das 1-TB-Inklusivkontingent über alle Buckets.
+**Pull-Modell (`scripts/vps-backup.sh`, täglich 05:00):** Die Backup-VM holt die Daten per SSH/rsync vom VPS und kopiert sie per rclone in das Präfix `strato/` des Backup-Buckets (`VPS_S3_PATH`, Ziel in `lib.sh` komponiert, von `init.sh` geprüft, von `restore-check.sh` verglichen). **Auf dem VPS liegen keine Backup-Credentials** — der SSH-Key ist dort per `authorized_keys` (`restrict`, `from=`, optional Forced Command) beschränkt (Setup: `ssh/README.md`). Das Staging (`VPS_STAGING_DIR`) spiegelt den aktuellen Stand (`rsync --delete`); S3 bleibt append-only (`rclone copy` ohne `--delete`, Object-Lock-Header). **Ein Bucket, vier Präfixe** (Entscheidung 01/2027): Lock, Default-Retention und Lifecycle sind Bucket-Eigenschaften, Hetzner-Keys gelten projektweit für alle Buckets des Projekts — ein eigenes VPS-Bucket hätte also weder Härtung noch Rechte getrennt, nur die Loss-Dimension bei einem Lösch-Unfall verkleinert. Die bleibt bewusst gemeinsam, weil auf den Lock-Bucket ohnehin ausschließlich `rclone copy` ohne `--delete` gehört und die Präfixe verschieden sind (`strato/` darf nicht in `restic/` übergehen). Wer die Loss-Dimension trennen will: zweites Bucket mit **denselben** drei Härtungsschritten anlegen und `VPS_S3_PATH` auf dessen S3-Namen setzen. Bucket-Anforderungen: Object Lock COMPLIANCE (mind. 30 Tage) **bei Erstellung**, Default-Retention und Lifecycle-Regel (Abschnitt „S3-Bucket härten"), Bucket-Management über das Admin-Konto (Console, domain-unabhängige 2FA). Der Backup-Key hat bei Hetzner standardmäßig Lese- **und** Schreibrechte auf alle Buckets des Projekts — Least Privilege nur per separatem Projekt oder getesteter Bucket Policy. Der gleiche Hetzner-Account teilt das 1-TB-Inklusivkontingent über alle Buckets.
 
-Einrichtung: `.env`-Variablen `VPS_STRATO_SSH`, `VPS_STRATO_STACK_DIR`, `VPS_STRATO_SYNC_PATHS`, `VPS_UMAMI_DB_CONTAINER`/`-USER`, `VPS_STAGING_DIR` setzen, optional `VPS_RCLONE_BWLIMIT` (überschreibt `RCLONE_BWLIMIT` nur in diesem Job — der Pull teilt sich Uplink und Backup-HDD mit dem Hauptlauf); SSH-Key + known_hosts nach `config/ssh-vps/` (gitignored); Bucket mit Object Lock + Default-Retention + Lifecycle anlegen (Abschnitt „S3-Bucket härten"); Timer enablen. Frische-Metrik `vps_backup_last_success_timestamp_seconds` + Alerts `VpsBackupTooOld`/`VpsBackupNeverRan`; die Offsite-Vollständigkeit des Stagings prüft `restore-check.sh` (`offsite-vps-s3`).
+Einrichtung: `.env`-Variablen `VPS_STRATO_SSH`, `VPS_STRATO_STACK_DIR`, `VPS_STRATO_SYNC_PATHS`, `VPS_UMAMI_DB_CONTAINER`/`-USER`, `VPS_STAGING_DIR` setzen, optional `VPS_RCLONE_BWLIMIT` (überschreibt `RCLONE_BWLIMIT` nur in diesem Job — der Pull teilt sich Uplink und Backup-HDD mit dem Hauptlauf); SSH-Key + known_hosts nach `config/ssh-vps/` (gitignored); VPS-Präfix im gehärteten Bucket nutzen (Lock/Retention/Lifecycle sind Bucket-Eigenschaften, Abschnitt „S3-Bucket härten"); Timer enablen. Frische-Metrik `vps_backup_last_success_timestamp_seconds` + Alerts `VpsBackupTooOld`/`VpsBackupNeverRan`; die Offsite-Vollständigkeit des Stagings prüft `restore-check.sh` (`offsite-vps-s3`).
 
-**Recovery auf einem neu installierten VPS:** Docker/Compose bereitstellen, Stack-Dateien (Compose, `.env`, `ghost-content/`) aus `homelab-vps/strato/` zurückholen, Ghost-MySQL-Dump einspielen, Umami-Postgres-Dump einspielen, Stack starten. Die Rücklesbarkeit der Kopie belegt `restore-check.sh`; der **End-to-End-Neuaufbau** auf einem frischen VPS ist damit nicht getestet und muss einmal manuell durchgespielt und dokumentiert werden (Hiscox).
+**Recovery auf einem neu installierten VPS:** Docker/Compose bereitstellen, Stack-Dateien (Compose, `.env`, `ghost-content/`) aus `<Bucket-ID>/strato/` zurückholen, Ghost-MySQL-Dump einspielen, Umami-Postgres-Dump einspielen, Stack starten. Die Rücklesbarkeit der Kopie belegt `restore-check.sh`; der **End-to-End-Neuaufbau** auf einem frischen VPS ist damit nicht getestet und muss einmal manuell durchgespielt und dokumentiert werden (Hiscox).
 
 **Relay-VPS (UpCloud, Traefik + WireGuard):** kein eigener Pull-Job — der Relay hängt als Gruppe `[vps]` im Ansible-Export (`host_vars/relay.yml.example`): `/etc/wireguard` (**WG-Private-Keys!**), Traefik-Config/Compose. Läuft über die bestehende Kette restic → beide Ziele. Export-User mit sudo statt root-SSH (öffentlich erreichbarer Host), siehe `ssh/README.md`.
 

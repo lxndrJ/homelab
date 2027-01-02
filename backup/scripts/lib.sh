@@ -118,6 +118,13 @@ case "${RCLONE_BWLIMIT:-off}" in
     ;;
 esac
 
+# Kurz-Budget fuer Pruefungen (init.sh, check_rclone_target): RCLONE_NET_FLAGS
+# ist fuer stundenlange Copys gedacht - 5 min Timeout mal 3 Retry haetten
+# init.sh im Netzhaenger-Fall ~15 min pro Pruefung warten lassen, bevor ueberhaupt
+# eine Meldung kommt. Spaeter gesetzte Flags gewinnen (pflag), daher reicht
+# Ueberschreiben. Unquoted verwenden: RCLONE_PROBE_FLAGS
+RCLONE_PROBE_FLAGS="$RCLONE_NET_FLAGS --contimeout 15s --timeout 30s --retries 1 --low-level-retries 2"
+
 # Frische-Check fuer App-erzeugte Dumps/Exporte (Immich-DB-Dumps,
 # Paperless-Export): Die Apps erzeugen ihre DB-Backups selbst, der Stack
 # kopiert nur Dateien. Rueckgabe 0 = mindestens eine Datei juenger als $2
@@ -143,18 +150,30 @@ dir_has_recent_file() {
 # nach Version auf stdout und mit Exit 0 meldet. Kein 'local' (Bashismus):
 # Unterstrich-Praefix genuegt als Namensraum fuer die zwei globalen Variablen.
 check_rclone_target() {
-  if _crct_out=$(rclone lsf "$1" --max-depth 1 $RCLONE_NET_FLAGS 2>&1); then
+  if _crct_out=$(rclone lsf "$1" --max-depth 1 $RCLONE_PROBE_FLAGS 2>&1); then
     _crct_rc=0
   else
     _crct_rc=$?
   fi
+  _crct_remote=${1%%:*}
   case "$_crct_out" in
     *"is a file not a directory"*)
       log "CRITICAL: Zielpfad '$1' ist ein Objekt, kein Ordner/Prefix - dorthin kann rclone nichts kopieren"
       return 1
       ;;
+    *"AccessDenied"*|*"NoSuchBucket"*)
+      # Kein "Prefix fehlt noch": AccessDenied heisst, dass der Bucket fuer
+      # DIESEN Key nicht existiert (Ceph meldet dafuer immer 403, nie
+      # NoSuchBucket). Bei in der Hetzner Console angelegten Buckets ist der
+      # S3-Name die generierte Bucket-ID, nicht der vergebene Name; danach
+      # project_id des Keys und region/endpoint pruefen. Hinweis statt Abbruch,
+      # weil init.sh die Remote-Erreichbarkeit separat prueft.
+      log "Hinweis: Zielpfad '$1' liefert AccessDenied - Bucket-Name fuer diesen Key nicht vorhanden; sichtbare Namen: 'rclone lsd $_crct_remote:' (Hetzner-Console-Anlage: S3-Name = Bucket-ID), dann Projekt des Keys und region/endpoint"
+      _crct_hinted=1
+      ;;
+    *) _crct_hinted=0 ;;
   esac
-  if [ "$_crct_rc" -ne 0 ]; then
+  if [ "$_crct_rc" -ne 0 ] && [ "${_crct_hinted:-0}" -eq 0 ]; then
     log "Hinweis: Zielpfad '$1' nicht bestaetigt: $(printf '%s' "$_crct_out" | tr '\n' ' ' | cut -c1-160)"
   fi
   return 0

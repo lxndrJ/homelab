@@ -134,7 +134,13 @@ Objekte ohne Object Lock im Bucket):
    per `mc` im Docker (`docker pull minio/mc`), Object Lock **bei der
    Erstellung** (die Hetzner Console kann das nicht), DefaultRetention
    COMPLIANCE 30 Tage, Lifecycle per `monitoring/s3-lifecycle.json`,
-   Lösch-Smoke-Test mit `--version-id`.
+   Lösch-Smoke-Test mit `--version-id`. **Beide** Buckets härten — der
+   VPS-Bucket ist genauso Lock-only.
+   Danach die **S3-Namen** abfragen, die der Key wirklich sieht, und in
+   `.env`/`rclone.conf` eintragen: bei in der Console angelegten Buckets ist
+   das die **generierte Bucket-ID**, nicht der dort vergebene Name
+   (`docker compose run --rm --entrypoint sh backup -c 'rclone lsd hetzner:'`;
+   falscher Name antwortet als `403 AccessDenied`, nie als `NoSuchBucket`).
 3. **App-seitige Dumps** (der Stack macht keine docker-exec-Dumps):
    Immich → Database Dump Settings (02:00, keep 30); Paperless-Cron 01:00
    (hat das Skript mit `PAPERLESS_CONTAINER` installiert); AIO-Borg-Uhrzeit

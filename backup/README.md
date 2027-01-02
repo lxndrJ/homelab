@@ -16,7 +16,7 @@ Sichert **alle Quellen** — **Immich** (Daten + DB-Dump), **Paperless, n8n, Tra
 - [Architektur](#architektur) — Datenfluss, Dual-Target, Staging
 - [Topologie dieses Homelabs](#topologie-dieses-homelabs-ist-zustand-012027) — Ist-Zustand; Einrichtung auf [`thebigbang`](#einrichtung-auf-thebigbang-kvm-host) und [`nextcloud`](#einrichtung-auf-nextcloud-app--und-backup-host); [S3-Bucket härten](#s3-bucket-härten-einmalig-object-lock-default-retention-lifecycle)
 - [Voraussetzungen](#voraussetzungen)
-- [Ersteinrichtung](#ersteinrichtung) — Repo, [Setup auf dem Backup-Host](#setup-auf-dem-backup-host), [konkrete `.env`-Werte](#konkrete-env-werte-aus-den-container-mounts-abgeleitet-stand-012027)
+- [Ersteinrichtung](#ersteinrichtung) — Repo, [Setup auf dem Backup-Host](#setup-auf-dem-backup-host), [rclone-Remotes](#remotes-in-configrcloneconf-anlegen), [konkrete `.env`-Werte](#konkrete-env-werte-aus-den-container-mounts-abgeleitet-stand-012027)
 - [Betrieb](#betrieb) — [Automatisierung](#automatisierung-systemd-auf-dem-docker-host), [Timeline](#timeline-wer-wann-läuft), Fehlerverhalten, [Fehlerbilder](#fehlerbilder-aus-dem-log), Host-Inventar
 - [Golden-Image-VMs](#golden-image-vms-qcow2-overlays)
 - [Monitoring](#monitoring-prometheusgrafana) — Frische-Metriken, Alerts, Staging-Wachstum
@@ -476,7 +476,7 @@ sh /tmp/host-inventory.sh | tee /tmp/inventar-$(hostname).txt
 1. **Wo hängt die Backup-HDD wirklich?** `.env.example` vermischt drei Wurzeln (`/srv/immich`, `/opt/paperless`, `/mnt/aio-backup/nextcloud-aio-borg`). Liegt die HDD z. B. unter `/mnt/hdd`, müssen `IMMICH_DATA`, `AIO_BORG_DIR`, `PAPERLESS_DATA`, `PAPERLESS_EXPORT_DIR`, `N8N_DATA`, `BAUKASTEN_QUEUE_DIR` und `TRAEFIK_CONFIG` auf die echten Pfade. Sonst legt Docker fehlende Bind-Mount-Quellen leer und root-gehörig an, und der Lauf endet mit `<tag>-empty`.
 2. **Liegen Staging und Quellen auf demselben Dateisystem wie `mountpoint="/srv"`?** Davon hängt der Alert `BackupStagingOutgrowsDisk` ab. Liegt `S3_STAGING_DIR` auf einer anderen Platte, muss der `mountpoint` in `monitoring/prometheus-alerts.yml` angepasst werden; das `fs`-Label von `backup_staging_bytes{path,fs}` zeigt in Grafana, wo die Bereiche tatsächlich liegen.
 
-**Schritt 1 — Hetzner-Buckets anlegen und härten** (von einem beliebigen Rechner mit `mc` oder AWS CLI, unabhängig von den Hosts): beide Buckets (`homelab-backups`, `homelab-vps`) mit Object Lock **bei der Erstellung**, `DefaultRetention` COMPLIANCE/30 Tage, Lifecycle-Regel und Smoke-Test mit `--version-id` → Abschnitt „S3-Bucket härten". S3-Key/Secret für `config/rclone.conf` bereitlegen. Die Hetzner Console reicht dafür nicht.
+**Schritt 1 — Hetzner-Buckets anlegen und härten** (von einem beliebigen Rechner mit `mc` oder AWS CLI, unabhängig von den Hosts): beide Buckets (`homelab-backups`, `homelab-vps`) mit Object Lock **bei der Erstellung**, `DefaultRetention` COMPLIANCE/30 Tage, Lifecycle-Regel und Smoke-Test mit `--version-id` → Abschnitt „S3-Bucket härten". S3-Key/Secret für `config/rclone.conf` bereitlegen. Die Hetzner Console reicht dafür nicht. Danach die **S3-Namen** notieren (`rclone lsd <remote>:`) — bei Console-angelegten Buckets ist das die generierte Bucket-ID, nicht der vergebene Name (README „Fehlerbilder aus dem Log").
 
 **Schritt 2 — KVM-/libvirt-Host.** Repo wie oben nach `/srv/homelab` clonen, dann:
 
@@ -518,7 +518,7 @@ docker compose build
 docker compose run --rm backup /scripts/init.sh
 ```
 
-`init.sh` prüft nur die Remotes **aktiverter** Ziele, initialisiert das GDrive-restRepo und das lokale S3-restRepo. Der erste Backup-Lauf kopiert das lokale S3-Repo anschließend nach Hetzner S3.
+`init.sh` prüft nur die Remotes **aktiverter** Ziele, initialisiert das GDrive-restRepo und das lokale S3-restRepo. Alle Prüfungen laufen mit `RCLONE_PROBE_FLAGS` (kurzes Budget: 15 s Connect, 30 s pro Anfrage, 1 Retry) — die langen Wartezeiten von `RCLONE_NET_FLAGS` sind für die Copys gedacht und würden einen Netzhäng sonst 15 min pro Prüfung anzeigen lassen. Der erste Backup-Lauf kopiert das lokale S3-Repo anschließend nach Hetzner S3.
 
 **Reihenfolge einhalten** — die Buckets müssen *vor* dem ersten Upload existieren und gehärtet sein, sonst landen Objekte ohne Object Lock/Default-Retention im Bucket und sind danach nicht mehr geschützt:
 
@@ -532,6 +532,80 @@ docker compose run --rm backup /scripts/init.sh
 8. Kontrolle: `sh /srv/homelab/backup/monitoring/host-inventory.sh` auf beiden Hosts, danach `restore-check.sh` einmal manuell (Abschnitt „Restore-Test") und `systemctl list-timers 'homelab-*'` gegen die Timeline-Tabelle prüfen.
 
 **Sicherheit:** `.env`, `config/rclone.conf` (inklusive der crypt-Passwörter) und `config/restic-password` sind via `.gitignore` geschützt und dürfen **niemals committed** werden. Ohne restic-Passwort und crypt-Passwörter ist ein Restore unmöglich — alles im Passwort-Manager ablegen und getrennt vom Repo aufbewahren.
+
+> **`rclone.conf` enthält Secrets im Klartext** — das ist rclones Standardformat, keine Fehlkonfiguration:
+> `secret_access_key` und der GDrive-`token` stehen unverschlüsselt in der Datei. Nur `password`-artige Felder
+> speichert rclone „obscured", und das ist nach rclone-eigener Aussage bloß Verschleierung gegen flüchtiges
+> Mitlesen (`rclone obscure` ist umkehrbar). Absicherung ist hier also das Dateirecht (`chmod 600`, Repo gehört
+> root) plus Git-Ignore und die Laufzeit-Kopie in `/dev/shm` (tmpfs, verschwindet mit dem Container).
+>
+> Wer die Datei auf einem Host ablegen muss, der nicht vertraut ist, kann sie **ganzzahlig** verschlüsseln
+> (Config-Passwort via `rclone config`, dann `RCLONE_CONFIG_PASS` oder `--password-command`). Das bringt im
+> Container aber nur etwas, wenn das Passwort **nicht** wieder auf derselben Disk steht: in `docker-compose.yml`
+> unter `environment:` oder in der `.env` wäre es über `docker inspect` bzw. die Datei ebenso lesbar wie der
+> Klartext. Bewusst nicht verbaut; den Token-Refresh schreibt rclone in beiden Fällen nur in die Kopie.
+
+#### Remotes in `config/rclone.conf` anlegen
+
+Vorlage: `config/rclone.conf.example`. Drei Sektionen sind nötig — die `.env` nennt die Remotes nur beim **Namen** (`RCLONE_REMOTE`, `S3_RCLONE_REMOTE`, `IMMICH_S3_CRYPT_REMOTE`), die Zugangsdaten stehen ausschließlich in dieser Datei.
+
+**`gdrive`** — OAuth-Token. Auf einem Rechner mit Browser `rclone authorize "drive" "<client_id>" "<client_secret>"` (eigener Client, sonst teilt man sich das Request-Kontingent mit allen rclone-Nutzern → Abschnitt „GDrive-Tagesquota") und die ausgegebene JSON-Zeile als `token` eintragen. `scope = drive.file` belassen: der Token darf nur von rclone angelegte Dateien sehen.
+
+**`hetzner`** — statischer S3-Key aus der Console (`provider = Hetzner`, `endpoint` auf die Region des Buckets). **Kein** Bucket-Pfad in dieser Sektion: die Pfade kommen aus `.env` (`S3_RCLONE_PATH`, `AIO_BORG_S3_PATH`, `VPS_S3_PATH`) — Präfixe nicht von Hand im Bucket anlegen („Fehlerbilder aus dem Log").
+
+**`immich-crypt`** — `crypt` über dem Immich-Präfix **desselben** Buckets. Sie ist der einzige Weg, die Immich-Fotos aus S3 zurückzuholen — die übrigen Präfixe des Buckets sind restic- bzw. Borg-Repos, deren Inhalt schon durch das Repo selbst verschlüsselt ist:
+
+```bash
+cd /srv/homelab/backup
+# Zwei Passphrasen: Passwort +Salt. Sie entstehen und leben nur in dieser Shell.
+PW=$(openssl rand -base64 24); SALT=$(openssl rand -base64 24)
+# Obscuren Wert im Container erzeugen (rclone 1.76.1 im Image, auf dem Host braucht es keinen)
+O1=$(docker compose run --rm --entrypoint rclone backup obscure "$PW")
+O2=$(docker compose run --rm --entrypoint rclone backup obscure "$SALT")
+# Bucket-ID aus 'rclone lsd hetzner:'
+cat >> config/rclone.conf <<EOF
+
+[immich-crypt]
+type = crypt
+remote = hetzner:d2ebf17160e8c29f/immich
+password = $O1
+password2 = $O2
+EOF
+chmod 600 config/rclone.conf
+printf 'immich-crypt PW=%s\nimmich-crypt SALT=%s\n' "$PW" "$SALT"
+```
+
+Die letzte Zeile schreibt die beiden Klartext-Passphrasen auf die Konsole, damit sie in den **Passwort-Manager** wandern — ohne sie ist der Immich-Bestand aus S3 nicht wiederherzustellen (`restore-check.sh` meldet `immich-crypt-readback`, wenn sie nicht mehr passen). In der `rclone.conf` stehen nur die obscured-Werte; `$PW`/`$SALT` bleiben in dieser Shell. Die Befehle stehen auf dem Host in der History (nicht im Container) — bei Bash mit vorangestelltem Leerzeichen ausführen oder die Sätze danach per `history -d` entfernen.
+
+- `remote` braucht den **S3-Namen** des Buckets (hier `d2ebf17160e8c29f`) und das Präfix `immich/` — Präfix nicht von Hand anlegen; `IMMICH_S3_CRYPT_REMOTE` in der `.env` muss dem Sektionsnamen entsprechen (Default `immich-crypt`).
+- **Keine Defaults ändern:** `filename_encryption = standard` und `directory_encryption = true` sind rclones Vorgaben und stehen deshalb nicht in der Datei. Nach dem ersten Upload **niemals** umstellen — die vorhandenen Objekt- und Verzeichnisnamen sind dann nicht mehr zu rekonstruieren, der Immich-Bestand ist verloren.
+- `rclone config` **im Container** funktioniert zum Anlegen nicht: die kopierte Config in `/dev/shm` (siehe „Fehlerbilder aus dem Log") verschwindet mit dem Container, das Ergebnis wäre weg.
+- Gegenprobe, bevor Daten fließen: `docker compose run --rm backup -c '. /scripts/lib.sh && rclone lsf immich-crypt:'` muss fehlerfrei leer enden (kein `AccessDenied`, kein `is a file not a directory` — das Präfix legt rclone selbst an).
+- Und der Nachweis, dass die Object-Lock-Header **durch die crypt-Remote hindurch** ankommen: der Test setzt 45 Tage —
+  liegt im Bucket später ein Objekt mit 45 Tagen Sperre, hat das per-Objekt-Flag gewonnen (die Bucket-Default sind 30
+  Tage). rclone wendet `--s3-*` auf **Typ**-Ebene an, trifft also auch den unter `crypt` liegenden S3-Fs; die
+  per-Remote-Variante (`RCLONE_CONFIG_immichcrypt_S3_*`) greift bei einem Wrapper nicht — rclone-Doku: „you can only
+  set the options of the immediate backend".
+
+```bash
+cd /srv/homelab/backup
+B=d2ebf17160e8c29f; EP=https://fsn1.your-objectstorage.com
+# 1) winziges Testobjekt durch die crypt-Remote (45d = absichtlich mehr als die Bucket-Default von 30d)
+docker compose run --rm backup -c '. /scripts/lib.sh && printf selftest > /tmp/t.txt && \
+  rclone copy /tmp/t.txt immich-crypt:selftest/ \
+  --s3-object-lock-mode COMPLIANCE --s3-object-lock-retain-until-date 45d $RCLONE_NET_FLAGS'
+# 2) rohen Schluessel im Bucket suchen (im Bucket steht der verschluesselte Name, nicht "selftest/")
+KEY=$(AWS_PAGER="" aws s3api list-objects-v2 --bucket "$B" --prefix immich/ \
+      --endpoint-url "$EP" --query 'sort_by(Contents, &LastModified)[-1].Key' --output text)
+# 3) Header gegenlesen: mode=COMPLIANCE, until in ~45 Tagen
+AWS_PAGER="" aws s3api head-object --bucket "$B" --key "$KEY" --endpoint-url "$EP" \
+  --query '{mode: "x-amz-object-lock-mode", until: "x-amz-object-lock-retain-until-date"}'
+```
+
+Der erste Befehl sourct `lib.sh` (damit gelten `RCLONE_CONFIG`-Kopie und die Flags wie im echten Lauf) und setzt die
+Retention bewusst auf 45 Tage statt der 30 aus `S3_LOCK_FLAGS` — nur so ist das Ergebnis von der Bucket-Default zu
+unterscheiden. Das Selbsttest-Objekt bleibt 45 Tage liegen — COMPLIANCE lässt kein Löschen zu, ein Delete-Marker macht
+es nur unsichtbar, die Bytes bleiben (Delete-Marker-Falle). Ein paar Bytes, die man stehen lässt.
 
 ### S3-Bucket härten (einmalig): Object Lock, Default-Retention, Lifecycle
 
@@ -556,6 +630,9 @@ aws s3api put-object-lock-configuration --bucket "$BUCKET" --endpoint-url "$ENDP
   --object-lock-configuration '{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":30}}}'
 
 # 3. Gegenprüfen (ObjectLockEnabled + COMPLIANCE/30, Versioning: Enabled)
+#    Dabei den S3-Namen notieren, der hier wirklich durchgeht: bei Console-angelegten
+#    Buckets ist das die generierte Bucket-ID, nicht der vergebene Name. Er gehört in
+#    .env (S3_RCLONE_PATH, AIO_BORG_S3_PATH, VPS_S3_PATH) und in [immich-crypt].
 aws s3api get-object-lock-configuration --bucket "$BUCKET" --endpoint-url "$ENDPOINT"
 aws s3api get-bucket-versioning --bucket "$BUCKET" --endpoint-url "$ENDPOINT"
 
@@ -763,9 +840,24 @@ Die Meldungen des ersten realen Laufs (02.01.2027) und seiner Diagnose-Befehle �
 | `Failed to create file system for "hetzner:homelab-backups/restic": is a file not a directory` | Am **Zielpfad** liegt ein gleichnamiges Objekt statt eines Präfix — fast immer ein „Ordner", der je nach Tool **ohne** schliessenden `/` als 0-Byte-Objekt angelegt wurde. Jeder Copy auf dieses Ziel bricht ab, die übrigen Ziele laufen weiter | siehe unten: „Zielpfad ist ein Objekt (S3)" |
 | `Failed to save config after 10 tries: … rename /config/rclone.conf /config/rclone.conf.old…: device or resource busy` | rclone speichert die Config, indem es die **vorhandene Datei umbenennt** — die ist aber ein Bind-Mount, also Mountpoint und nicht umbenennbar (unabhängig von `ro`/`rw`). Kein Datenverlust, aber 10 Retries und eine ERROR-Zeile bei jeder Token-Erneuerung | `lib.sh` arbeitet pro Lauf auf einer beschreibbaren Kopie (`/dev/shm/rclone.conf.$$`, notfalls `/tmp`) und lässt den Mount unberührt |
 | `CRITICAL: Invalid value when setting --bwlimit from environment variable RCLONE_BWLIMIT="": parsing "" as fs.BwTimetable failed: empty string` | rclone liest `RCLONE_*`-Variablen **selbst** — und `compose` gab `RCLONE_BWLIMIT` immer, vorher als **leeren** String. `lib.sh` entfernt die Variable für eigene Aufrufe, aber jeder Aufruf, der `lib.sh` umgeht (`docker compose run --rm --entrypoint rclone …`), lief in die Falle | `compose`-Default ist `off` (= rclones eigene Schreibweise für „kein Limit“); `lib.sh` entfernt die Variable weiter, wenn kein Limit gesetzt ist |
+| `operation error S3: ListObjectsV2 … api error AccessDenied: UnknownError` | Der angegebene **Bucket-Name** existiert für diesen Key nicht. Bei in der Hetzner Console angelegten Buckets ist der S3-Name die **generierte Bucket-ID** (z. B. `d2ebf17160e8c29f`), der dort vergebene Name nur ein Label; Ceph antwortet auf „gibt es nicht / gehört dir nicht" mit 403, **nie** mit `NoSuchBucket` | Namen mit `rclone lsd hetzner:` ablesen und in `.env` + `config/rclone.conf` eintragen (siehe unten: „Bucket-Name ist die Bucket-ID"); `init.sh` meldet den Fall beim Setup als Hinweis mit genau diesem Abgleich |
+| `init.sh` bleibt bei `checking rclone remote 'gdrive'` stehen (minutenlang, ohne Meldung) | Kein Hänger im Skript: der Check lief mit dem **Copy**-Budget (`--timeout 5m --retries 3` → bis ~15 min pro Prüfung), sichtbar wird der Grund (gedrosselter Remote, Netzhänger, abgelaufener Token) also erst ganz am Ende | Prüfungen nutzen `RCLONE_PROBE_FLAGS` (15 s/30 s, 1 Retry), Copys behalten das lange Budget; Diagnose: `docker compose run --rm backup -c '. /scripts/lib.sh && rclone about gdrive: --timeout 30s -vv'` |
 | `googleapi: Error 403: User rate limit exceeded` | **Request**-Tageskontingent des geteilten rclone-OAuth-Clients erschöpft — nicht Bandbreite, nicht Speicher. Typisch im Erstlauf, wenn restic das Repo komplett gelistet und hochgeladen hat, und danach für die Borg-Kopie keine Requests mehr übrig sind | siehe unten: „GDrive-Kontingent im Erstlauf" |
 
-**Zielpfad ist ein Objekt (S3).** Zuerst bestätigen, dass am Pfad wirklich ein Objekt liegt (`restic` muss in `CommonPrefixes` erscheinen, nicht in `Contents`):
+**Bucket-Name ist die Bucket-ID.** `403 AccessDenied: UnknownError` auf einen Bucket ist fast immer ein Namensproblem, kein Berechtigungsproblem: Hetzner vergibt den **S3-Namen** selbst — bei in der Console angelegten Buckets ist das die generierte ID (`d2ebf17160e8c29f`, `4lehakca8wyh666hr73y`, …), der in der Console eingegebene Name ist nur ein Label. Maßgeblich ist, was der Key tatsächlich sieht:
+
+```bash
+# Namen anzeigen, die der Key im Projekt sieht
+docker compose run --rm --entrypoint sh backup -c 'unset RCLONE_BWLIMIT; rclone lsd hetzner:'
+# Label <-> S3-Name aufloesen (Cloud-API, id ist der S3-Name)
+curl -s -H "Authorization: Bearer $HCLOUD_TOKEN" \
+  "https://api.hetzner.cloud/v1/object-storage/buckets?project_id=$PROJEKT" \
+  | jq -r '.object_storage_buckets[] | [.id, .name, (.datacenter.name // "?")] | @tsv'
+```
+
+Die ID gehört in `S3_RCLONE_PATH`, `AIO_BORG_S3_PATH`, `VPS_S3_PATH` (`.env`) und in `remote` der `[immich-crypt]`-Section (`config/rclone.conf`) — die Beispielnamen in dieser Doku (`homelab-backups`, `homelab-vps`) stehen für den *Zweck*, nicht für den S3-Namen. Ist der Name richtig und es bleibt 403, bleiben zwei Ursachen: Key und Bucket in **verschiedenen Projekten** (Hetzner-Keys sind projektgebunden) oder `region`/`endpoint` im Remote passt nicht zum Datacenter des Buckets.
+
+**Zielpfad ist ein Objekt (S3).** In den Befehlen steht `homelab-backups` für den **S3-Namen** des Buckets (`rclone lsd hetzner:`) — bei Console-Anlage ist das die Bucket-ID. Zuerst bestätigen, dass am Pfad wirklich ein Objekt liegt (`restic` muss in `CommonPrefixes` erscheinen, nicht in `Contents`):
 
 ```bash
 cd /srv/homelab/backup
